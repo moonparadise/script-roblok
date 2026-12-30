@@ -1,4 +1,4 @@
--- ride_obf.lua — INVENTARIS v6 ringkas
+-- ride_obf.lua — INVENTARIS DETAIL v7
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
 
@@ -7,30 +7,46 @@ local function add(s)
     if not seen[s] then seen[s] = true; table.insert(lines, s) end
 end
 
-local function isNoise(path)
+local function isVehicleNoise(path)
     return string.find(path, "Workspace.Vehicles.", 1, true) ~= nil
-        or string.find(path, "PlayerGui.", 1, true) ~= nil
-        or string.find(path, "TopbarPlus", 1, true) ~= nil
-        or string.find(path, "HD Admin", 1, true) ~= nil
+end
+
+local function dumpAttrs(inst, label)
+    local ok, attrs = pcall(function() return inst:GetAttributes() end)
+    if ok and attrs then
+        for k, v in pairs(attrs) do
+            add("ATTR | " .. label .. " | " .. tostring(k) .. " = " .. tostring(v))
+        end
+    end
 end
 
 add("PLAYER: " .. lp.Name .. " | " .. tostring(lp.UserId))
+add("PLACE: " .. tostring(game.PlaceId) .. " | JOB: " .. tostring(game.JobId))
 add("")
 
-add("=== REMOTES (di luar Vehicles/UI/Admin) ===")
+add("=== REMOTES (semua, kecuali noise Workspace.Vehicles) ===")
 for _, d in ipairs(game:GetDescendants()) do
     if d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent") or d:IsA("RemoteFunction")
        or d:IsA("BindableEvent") or d:IsA("BindableFunction") then
         local path = d:GetFullName()
-        if not isNoise(path) then
+        if not isVehicleNoise(path) then
             add(d.ClassName .. " | " .. path)
         end
     end
 end
 
 add("")
-add("=== KENDARAAN MILIK SENDIRI ===")
+add("=== LEADERSTATS & ATTRIBUTE PEMAIN ===")
+for _, d in ipairs(lp:GetDescendants()) do
+    if d:IsA("ValueBase") then
+        local okv, val = pcall(function() return d.Value end)
+        add("PLRVAL | " .. d.ClassName .. " | " .. d:GetFullName() .. " = " .. (okv and tostring(val) or "?"))
+    end
+end
+dumpAttrs(lp, lp:GetFullName())
 
+add("")
+add("=== KENDARAAN MILIK SENDIRI ===")
 local myVeh = nil
 local char = lp.Character
 local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -59,40 +75,39 @@ if myVeh then
         if myVeh:IsA("Model") then primary = myVeh.PrimaryPart end
     end)
     add("PrimaryPart: " .. tostring(primary and primary.Name))
+    dumpAttrs(myVeh, myVeh:GetFullName())
 
-    local vehLines = 0
     for _, d in ipairs(myVeh:GetDescendants()) do
         if d:IsA("VehicleSeat") or d:IsA("Seat") then
             add("SEAT | " .. d.ClassName .. " | " .. d:GetFullName())
-            vehLines = vehLines + 1
+            dumpAttrs(d, d:GetFullName())
         elseif d:IsA("Constraint") or d:IsA("VectorForce") or d:IsA("Torque")
             or d:IsA("AngularVelocity") or d:IsA("LinearVelocity") or d:IsA("AlignOrientation")
             or d:IsA("BodyVelocity") or d:IsA("BodyAngularVelocity") or d:IsA("BodyGyro") then
             add("PHYS | " .. d.ClassName .. " | " .. d:GetFullName())
-            vehLines = vehLines + 1
+            dumpAttrs(d, d:GetFullName())
         elseif d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
             add("SCRIPT | " .. d.ClassName .. " | " .. d:GetFullName())
-            vehLines = vehLines + 1
         elseif d:IsA("ValueBase") then
             local okv, val = pcall(function() return d.Value end)
             add("VAL | " .. d.ClassName .. " | " .. d:GetFullName() .. " = " .. (okv and tostring(val) or "?"))
-            vehLines = vehLines + 1
+        elseif d:IsA("BasePart") then
+            add("PART | " .. d.ClassName .. " | " .. d.Name)
         end
-        if vehLines >= 60 then add("... (motor dipotong 60 baris)"); break end
     end
 
     local root = primary or myVeh:FindFirstChildWhichIsA("BasePart", true)
     if root then
         add("ROOT: " .. root:GetFullName() .. " | Size=" .. tostring(root.Size) .. " | Mass=" .. tostring(root.AssemblyMass))
+        dumpAttrs(root, root:GetFullName())
     end
 else
     add("TIDAK DITEMUKAN kendaraan milik " .. lp.Name .. " — pastikan sudah duduk di motor")
 end
 
 add("")
-add("=== KATA KUNCI RELEVAN (tanpa PlayerGui/Vehicles) ===")
-local keywords = {"cash","money","coin","uang","race","balap","lap","circuit","sirkuit","reward","checkpoint","finish","timer","speed","boost","win","prize","hadiah","leaderboard"}
-local count = 0
+add("=== KATA KUNCI RELEVAN (semua, kecuali noise Vehicles) ===")
+local keywords = {"cash","money","coin","uang","race","balap","lap","circuit","sirkuit","reward","checkpoint","finish","start","timer","speed","boost","win","prize","hadiah","leaderboard","time"}
 for _, d in ipairs(game:GetDescendants()) do
     local name = d.Name:lower()
     local hit = false
@@ -101,41 +116,37 @@ for _, d in ipairs(game:GetDescendants()) do
     end
     if hit then
         local path = d:GetFullName()
-        if not isNoise(path) then
+        if not isVehicleNoise(path) then
             local extra = ""
             if d:IsA("ValueBase") then
                 local okv, val = pcall(function() return d.Value end)
                 extra = " = " .. (okv and tostring(val) or "?")
             end
             add(d.ClassName .. " | " .. path .. extra)
-            count = count + 1
-            if count >= 80 then add("... (kata kunci dipotong 80 baris)"); break end
+            dumpAttrs(d, path)
         end
     end
 end
 
 add("")
-add("=== PLAYERGUI (hanya ScreenGui + LocalScript langsung) ===")
+add("=== PLAYERGUI (ScreenGui + LocalScript) ===")
 local pg = lp:FindFirstChild("PlayerGui")
 if pg then
-    local pgCount = 0
-    for _, g in ipairs(pg:GetChildren()) do
-        if g:IsA("ScreenGui") then
-            add("ScreenGui | " .. g.Name)
-            pgCount = pgCount + 1
-            for _, ch in ipairs(g:GetChildren()) do
-                if ch:IsA("LocalScript") then
-                    add("  LocalScript | " .. ch:GetFullName())
-                    pgCount = pgCount + 1
-                end
-            end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("ScreenGui") or d:IsA("LocalScript") then
+            add(d.ClassName .. " | " .. d:GetFullName())
         end
-        if pgCount >= 60 then add("... (PlayerGui dipotong)"); break end
     end
 end
 
+add("")
+add("=== REPLICATEDSTORAGE (top-level) ===")
+for _, ch in ipairs(game:GetService("ReplicatedStorage"):GetChildren()) do
+    add("RS | " .. ch.ClassName .. " | " .. ch.Name)
+end
+
 local txt = table.concat(lines, "\n")
-pcall(function() writefile("inventaris6.txt", txt) end)
+pcall(function() writefile("inventaris_detail.txt", txt) end)
 local folderPath = "?"
 pcall(function()
     if getworkspacefolder then folderPath = getworkspacefolder() end
@@ -171,8 +182,8 @@ box.Text = ""
 box.Parent = gui
 
 local pageLabel = Instance.new("TextLabel")
-pageLabel.Size = UDim2.new(0.5, 0, 0.08, 0)
-pageLabel.Position = UDim2.new(0.25, 0, 0.77, 0)
+pageLabel.Size = UDim2.new(0.6, 0, 0.08, 0)
+pageLabel.Position = UDim2.new(0.2, 0, 0.77, 0)
 pageLabel.BackgroundTransparency = 1
 pageLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
 pageLabel.TextSize = 18
