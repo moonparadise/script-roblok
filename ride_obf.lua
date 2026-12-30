@@ -1,218 +1,211 @@
--- ride_obf.lua — INVENTARIS DETAIL v7
+-- ride_obf.lua — Langkah 7: diagnosis variabel kontrol motor
 local Players = game:GetService("Players")
 local lp = Players.LocalPlayer
+local pg = lp:WaitForChild("PlayerGui")
 
-local lines, seen = {}, {}
-local function add(s)
-    if not seen[s] then seen[s] = true; table.insert(lines, s) end
+for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiagGUI"}) do
+    local g = pg:FindFirstChild(n); if g then g:Destroy() end
 end
 
-local function isVehicleNoise(path)
-    return string.find(path, "Workspace.Vehicles.", 1, true) ~= nil
-end
-
-local function dumpAttrs(inst, label)
-    local ok, attrs = pcall(function() return inst:GetAttributes() end)
-    if ok and attrs then
-        for k, v in pairs(attrs) do
-            add("ATTR | " .. label .. " | " .. tostring(k) .. " = " .. tostring(v))
+local function findVehicle()
+    local char = lp.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("VehicleSeat") and d.Occupant == hum then
+                return d:FindFirstAncestorOfClass("Model"), d
+            end
         end
     end
-end
-
-add("PLAYER: " .. lp.Name .. " | " .. tostring(lp.UserId))
-add("PLACE: " .. tostring(game.PlaceId) .. " | JOB: " .. tostring(game.JobId))
-add("")
-
-add("=== REMOTES (semua, kecuali noise Workspace.Vehicles) ===")
-for _, d in ipairs(game:GetDescendants()) do
-    if d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent") or d:IsA("RemoteFunction")
-       or d:IsA("BindableEvent") or d:IsA("BindableFunction") then
-        local path = d:GetFullName()
-        if not isVehicleNoise(path) then
-            add(d.ClassName .. " | " .. path)
-        end
-    end
-end
-
-add("")
-add("=== LEADERSTATS & ATTRIBUTE PEMAIN ===")
-for _, d in ipairs(lp:GetDescendants()) do
-    if d:IsA("ValueBase") then
-        local okv, val = pcall(function() return d.Value end)
-        add("PLRVAL | " .. d.ClassName .. " | " .. d:GetFullName() .. " = " .. (okv and tostring(val) or "?"))
-    end
-end
-dumpAttrs(lp, lp:GetFullName())
-
-add("")
-add("=== KENDARAAN MILIK SENDIRI ===")
-local myVeh = nil
-local char = lp.Character
-local hum = char and char:FindFirstChildOfClass("Humanoid")
-if hum then
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("VehicleSeat") and d.Occupant == hum then
-            local model = d:FindFirstAncestorOfClass("Model")
-            if model then myVeh = model; break end
-        end
-    end
-end
-if not myVeh then
     local vehicles = workspace:FindFirstChild("Vehicles")
     local folder = vehicles and vehicles:FindFirstChild(lp.Name)
     if folder then
         for _, ch in ipairs(folder:GetChildren()) do
-            if ch:IsA("Model") then myVeh = ch; break end
-        end
-    end
-end
-
-if myVeh then
-    add("Model: " .. myVeh:GetFullName())
-    local primary = nil
-    pcall(function()
-        if myVeh:IsA("Model") then primary = myVeh.PrimaryPart end
-    end)
-    add("PrimaryPart: " .. tostring(primary and primary.Name))
-    dumpAttrs(myVeh, myVeh:GetFullName())
-
-    for _, d in ipairs(myVeh:GetDescendants()) do
-        if d:IsA("VehicleSeat") or d:IsA("Seat") then
-            add("SEAT | " .. d.ClassName .. " | " .. d:GetFullName())
-            dumpAttrs(d, d:GetFullName())
-        elseif d:IsA("Constraint") or d:IsA("VectorForce") or d:IsA("Torque")
-            or d:IsA("AngularVelocity") or d:IsA("LinearVelocity") or d:IsA("AlignOrientation")
-            or d:IsA("BodyVelocity") or d:IsA("BodyAngularVelocity") or d:IsA("BodyGyro") then
-            add("PHYS | " .. d.ClassName .. " | " .. d:GetFullName())
-            dumpAttrs(d, d:GetFullName())
-        elseif d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
-            add("SCRIPT | " .. d.ClassName .. " | " .. d:GetFullName())
-        elseif d:IsA("ValueBase") then
-            local okv, val = pcall(function() return d.Value end)
-            add("VAL | " .. d.ClassName .. " | " .. d:GetFullName() .. " = " .. (okv and tostring(val) or "?"))
-        elseif d:IsA("BasePart") then
-            add("PART | " .. d.ClassName .. " | " .. d.Name)
-        end
-    end
-
-    local root = primary or myVeh:FindFirstChildWhichIsA("BasePart", true)
-    if root then
-        add("ROOT: " .. root:GetFullName() .. " | Size=" .. tostring(root.Size) .. " | Mass=" .. tostring(root.AssemblyMass))
-        dumpAttrs(root, root:GetFullName())
-    end
-else
-    add("TIDAK DITEMUKAN kendaraan milik " .. lp.Name .. " — pastikan sudah duduk di motor")
-end
-
-add("")
-add("=== KATA KUNCI RELEVAN (semua, kecuali noise Vehicles) ===")
-local keywords = {"cash","money","coin","uang","race","balap","lap","circuit","sirkuit","reward","checkpoint","finish","start","timer","speed","boost","win","prize","hadiah","leaderboard","time"}
-for _, d in ipairs(game:GetDescendants()) do
-    local name = d.Name:lower()
-    local hit = false
-    for _, k in ipairs(keywords) do
-        if string.find(name, k, 1, true) then hit = true; break end
-    end
-    if hit then
-        local path = d:GetFullName()
-        if not isVehicleNoise(path) then
-            local extra = ""
-            if d:IsA("ValueBase") then
-                local okv, val = pcall(function() return d.Value end)
-                extra = " = " .. (okv and tostring(val) or "?")
+            if ch:IsA("Model") then
+                local seat = ch:FindFirstChildWhichIsA("VehicleSeat", true)
+                if seat then return ch, seat end
             end
-            add(d.ClassName .. " | " .. path .. extra)
-            dumpAttrs(d, path)
         end
     end
+    return nil, nil
 end
 
-add("")
-add("=== PLAYERGUI (ScreenGui + LocalScript) ===")
-local pg = lp:FindFirstChild("PlayerGui")
-if pg then
-    for _, d in ipairs(pg:GetDescendants()) do
-        if d:IsA("ScreenGui") or d:IsA("LocalScript") then
-            add(d.ClassName .. " | " .. d:GetFullName())
-        end
-    end
+local veh, seat = findVehicle()
+local iface = pg:FindFirstChild("Interface")
+local values = iface and iface:FindFirstChild("Values")
+local moneyHolder = workspace:FindFirstChild(lp.Name)
+local moneySys = moneyHolder and moneyHolder:FindFirstChild("MoneySystem")
+local leaderstats = lp:FindFirstChild("leaderstats")
+
+local function num(inst, name)
+    local v = inst and inst:FindFirstChild(name)
+    return v and v.Value or nil
 end
 
-add("")
-add("=== REPLICATEDSTORAGE (top-level) ===")
-for _, ch in ipairs(game:GetService("ReplicatedStorage"):GetChildren()) do
-    add("RS | " .. ch.ClassName .. " | " .. ch.Name)
-end
+local monitors = {
+    {name = "seat.Throttle",   get = function() return seat and seat.Throttle end},
+    {name = "seat.Steer",      get = function() return seat and seat.Steer end},
+    {name = "seat.BA_T",       get = function() return seat and seat:GetAttribute("BA_T") end},
+    {name = "seat.BA_BT",      get = function() return seat and seat:GetAttribute("BA_BT") end},
+    {name = "seat.BA_BS",      get = function() return seat and seat:GetAttribute("BA_BS") end},
+    {name = "seat.BA_G",       get = function() return seat and seat:GetAttribute("BA_G") end},
+    {name = "seat.BA_S",       get = function() return seat and seat:GetAttribute("BA_S") end},
+    {name = "seat.BA_K",       get = function() return seat and seat:GetAttribute("BA_K") end},
+    {name = "seat.BA_M",       get = function() return seat and seat:GetAttribute("BA_M") end},
+    {name = "seat.BA_N",       get = function() return seat and seat:GetAttribute("BA_N") end},
+    {name = "seat.RS",         get = function() return seat and seat:GetAttribute("RS") end},
+    {name = "val.Throttle",    get = function() return num(values, "Throttle") end},
+    {name = "val.SteerT",      get = function() return num(values, "SteerT") end},
+    {name = "val.SteerC",      get = function() return num(values, "SteerC") end},
+    {name = "val.Brake",       get = function() return num(values, "Brake") end},
+    {name = "val.PBrake",      get = function() return values and values:FindFirstChild("PBrake") and values.PBrake.Value end},
+    {name = "val.Gear",        get = function() return num(values, "Gear") end},
+    {name = "val.RPM",         get = function() return num(values, "RPM") end},
+    {name = "val.Clutch",      get = function() return num(values, "Clutch") end},
+    {name = "val.Boost",       get = function() return num(values, "Boost") end},
+    {name = "val.Torque",      get = function() return num(values, "Torque") end},
+    {name = "val.VelocityMag", get = function() local v = values and values:FindFirstChild("Velocity"); return v and v.Value.Magnitude or nil end},
+    {name = "seat.PosY",       get = function() return seat and seat.Position.Y end},
+    {name = "seat.VelMag",     get = function() return seat and seat.AssemblyLinearVelocity.Magnitude end},
+    {name = "money.Distance",  get = function() return moneySys and moneySys:GetAttribute("Distance") end},
+    {name = "ls.Cash",         get = function() return num(leaderstats, "Cash") end},
+    {name = "ls.Miles",        get = function() return num(leaderstats, "Miles") end},
+}
 
-local txt = table.concat(lines, "\n")
-pcall(function() writefile("inventaris_detail.txt", txt) end)
-local folderPath = "?"
-pcall(function()
-    if getworkspacefolder then folderPath = getworkspacefolder() end
-end)
-
-if pg then
-    for _, name in ipairs({"TestClipGUI", "InventarisGUI", "DeltaAttachTest"}) do
-        local g = pg:FindFirstChild(name)
-        if g then g:Destroy() end
-    end
-end
-
-local PER_PAGE = 18
-local page = 1
-local totalPages = math.max(1, math.ceil(#lines / PER_PAGE))
+local summary, rawRows = {}, {}
+local recording = false
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "InventarisGUI"
+gui.Name = "KontrolDiagGUI"
 gui.ResetOnSpawn = false
-gui.Parent = lp:WaitForChild("PlayerGui")
+gui.Parent = pg
 
 local box = Instance.new("TextLabel")
-box.Size = UDim2.new(0.92, 0, 0.70, 0)
-box.Position = UDim2.new(0.04, 0, 0.06, 0)
+box.Size = UDim2.new(0.92, 0, 0.66, 0)
+box.Position = UDim2.new(0.04, 0, 0.08, 0)
 box.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 box.BackgroundTransparency = 0.1
 box.TextColor3 = Color3.fromRGB(0, 255, 120)
-box.TextSize = 14
+box.TextSize = 12
 box.TextXAlignment = Enum.TextXAlignment.Left
 box.TextYAlignment = Enum.TextYAlignment.Top
 box.TextWrapped = true
 box.Text = ""
 box.Parent = gui
 
-local pageLabel = Instance.new("TextLabel")
-pageLabel.Size = UDim2.new(0.6, 0, 0.08, 0)
-pageLabel.Position = UDim2.new(0.2, 0, 0.77, 0)
-pageLabel.BackgroundTransparency = 1
-pageLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
-pageLabel.TextSize = 18
-pageLabel.Text = ""
-pageLabel.Parent = gui
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(0.9, 0, 0.08, 0)
+statusLbl.Position = UDim2.new(0.05, 0, 0.75, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.TextColor3 = Color3.fromRGB(255, 255, 0)
+statusLbl.TextSize = 18
+statusLbl.Text = ""
+statusLbl.Parent = gui
 
-local function render()
-    local startIdx = (page - 1) * PER_PAGE + 1
-    local endIdx = math.min(#lines, startIdx + PER_PAGE - 1)
-    local chunk = {}
-    for i = startIdx, endIdx do table.insert(chunk, lines[i]) end
-    box.Text = table.concat(chunk, "\n")
-    pageLabel.Text = ("HAL %d/%d (%d baris) | file:%s"):format(page, totalPages, #lines, folderPath)
+local startBtn = Instance.new("TextButton")
+startBtn.Size = UDim2.new(0.4, 0, 0.1, 0)
+startBtn.Position = UDim2.new(0.05, 0, 0.86, 0)
+startBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 40)
+startBtn.TextColor3 = Color3.new(1, 1, 1)
+startBtn.TextSize = 18
+startBtn.Text = "MULAI REKAM 20 DETIK"
+startBtn.Parent = gui
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0.4, 0, 0.1, 0)
+closeBtn.Position = UDim2.new(0.55, 0, 0.86, 0)
+closeBtn.BackgroundColor3 = Color3.fromRGB(90, 40, 40)
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.TextSize = 18
+closeBtn.Text = "TUTUP"
+closeBtn.Parent = gui
+closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+local function resetStats()
+    summary, rawRows = {}, {}
+    for _, m in ipairs(monitors) do
+        summary[m.name] = {min = nil, max = nil, prev = nil, changes = 0, last = nil}
+    end
 end
 
-local function makeBtn(text, pos, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0.18, 0, 0.08, 0)
-    b.Position = pos
-    b.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-    b.TextColor3 = Color3.fromRGB(255, 255, 255)
-    b.TextSize = 20
-    b.Text = text
-    b.Parent = gui
-    b.MouseButton1Click:Connect(fn)
+local function fmt(v)
+    if type(v) == "number" then return string.format("%.3f", v) end
+    return tostring(v)
 end
 
-makeBtn("<< PREV", UDim2.new(0.04, 0, 0.87, 0), function() page = math.max(1, page - 1); render() end)
-makeBtn("NEXT >>", UDim2.new(0.24, 0, 0.87, 0), function() page = math.min(totalPages, page + 1); render() end)
-makeBtn("CLOSE", UDim2.new(0.74, 0, 0.87, 0), function() gui:Destroy() end)
+local function sampleTick(t)
+    local row = {t}
+    for _, m in ipairs(monitors) do
+        local ok, v = pcall(m.get)
+        if not ok then v = nil end
+        table.insert(row, v)
+        local s = summary[m.name]
+        if type(v) == "number" then
+            if s.min == nil or v < s.min then s.min = v end
+            if s.max == nil or v > s.max then s.max = v end
+            if s.prev ~= nil and v ~= s.prev then s.changes = s.changes + 1 end
+            s.prev = v; s.last = v
+        elseif v ~= nil then
+            if s.prev ~= nil and tostring(v) ~= tostring(s.prev) then s.changes = s.changes + 1 end
+            s.prev = v; s.last = v
+        end
+    end
+    table.insert(rawRows, row)
+end
 
-render()
+startBtn.MouseButton1Click:Connect(function()
+    if recording then return end
+    veh, seat = findVehicle()
+    if not seat then
+        statusLbl.Text = "GAGAL: duduk di motor dulu, lalu tekan lagi"
+        return
+    end
+    resetStats()
+    recording = true
+    local DURATION = 20
+    local t0 = tick()
+    statusLbl.Text = "MEREKAM... kemudikan motor sekarang!"
+    task.spawn(function()
+        while recording and tick() - t0 < DURATION do
+            sampleTick(tick() - t0)
+            box.Text = "Merekam... " .. string.format("%.1f", tick() - t0) .. " / 20 dtk | sampel: " .. #rawRows
+            task.wait(0.05)
+        end
+        recording = false
+        statusLbl.Text = "SELESAI. Lihat ringkasan di kotak."
+
+        local lines = {}
+        table.insert(lines, "=== RINGKASAN (20 dtk @20Hz) ===")
+        table.insert(lines, string.format("%-20s %10s %10s %10s %8s", "VAR", "MIN", "MAX", "CHANGES", "LAST"))
+        for _, m in ipairs(monitors) do
+            local s = summary[m.name]
+            table.insert(lines, string.format("%-20s %10s %10s %10d %10s",
+                m.name,
+                s.min and fmt(s.min) or "-",
+                s.max and fmt(s.max) or "-",
+                s.changes,
+                s.last and fmt(s.last) or "-"))
+        end
+        table.insert(lines, "")
+        table.insert(lines, "=== SAMPEL MENTAH ===")
+        local header = {"t"}
+        for _, m in ipairs(monitors) do table.insert(header, m.name) end
+        table.insert(lines, table.concat(header, ","))
+        for i = 1, #rawRows do
+            local row = rawRows[i]
+            local cells = {}
+            for j = 1, #row do table.insert(cells, fmt(row[j])) end
+            table.insert(lines, table.concat(cells, ","))
+        end
+
+        local txt = table.concat(lines, "\n")
+        pcall(function() writefile("kontrol_diag.txt", txt) end)
+
+        local screenLines = {}
+        for i = 1, math.min(#lines, 30) do table.insert(screenLines, lines[i]) end
+        box.Text = table.concat(screenLines, "\n")
+        print("[DIAG] selesai, baris:", #lines)
+    end)
+end)
+
+statusLbl.Text = seat and "Motor terdeteksi. Tekan MULAI REKAM lalu kemudikan." or "Duduk di motor dulu!"
