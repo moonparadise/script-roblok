@@ -240,10 +240,10 @@ local function __main()
     -- 2) REPLAY LAP
     ---------------------------------------------------------------
     local SPEED = 1.9
-    local AUTO_LAPS_OVERRIDE = 20
+    local AUTO_LAPS_OVERRIDE = 3
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = 20, busy = false, lastPhase = nil, race = nil }
+    local AUTO = { enabled = false, laps = 3, busy = false, lastPhase = nil, race = nil }
     CTX.state = S
 
     local function getV()
@@ -967,7 +967,7 @@ local function __main()
         task.wait(1.2)
 
         -- 2) Host Race -> 20 Laps -> Circuit -> Host -> START room sendiri
-        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
+        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 3
         local okFlow = doHostFlow(laps)
         if not okFlow then
             stt.Text = "gagal host/start room"
@@ -993,7 +993,7 @@ local function __main()
 
     doStart = function()
         if S.rec or AUTO.busy then return end
-        AUTO_LAPS_OVERRIDE = 20
+        AUTO_LAPS_OVERRIDE = 3
         AUTO.laps = 20
         AUTO.enabled = true
         ba.Text = "AUTO ON"
