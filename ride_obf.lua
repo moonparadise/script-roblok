@@ -1,7 +1,7 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO RESTART + START (20 lap)
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=31"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=32"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -240,10 +240,10 @@ local function __main()
     -- 2) REPLAY LAP
     ---------------------------------------------------------------
     local SPEED = 1.9
-    local AUTO_LAPS_OVERRIDE = nil
+    local AUTO_LAPS_OVERRIDE = 20
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = nil, busy = false, lastPhase = nil, race = nil }
+    local AUTO = { enabled = false, laps = 20, busy = false, lastPhase = nil, race = nil }
     CTX.state = S
 
     local function getV()
@@ -456,22 +456,54 @@ local function __main()
     end
 
     ---------------------------------------------------------------
-    -- 2.5) HELPER tombol UI
+    -- 2.5) HELPER tombol UI (Host Race -> 20 Laps -> Host -> START room)
     ---------------------------------------------------------------
+    local function isDescendantOf(inst, ancestor)
+        local p = inst
+        while p do
+            if p == ancestor then return true end
+            p = p.Parent
+        end
+        return false
+    end
+
+    local function norm(s)
+        s = tostring(s or ""):lower()
+        s = s:gsub("✓", ""):gsub("•", ""):gsub("%s+", " ")
+        s = s:gsub("^%s+", ""):gsub("%s+$", "")
+        return s
+    end
+
     local function btns()
         local o = {}
         for _, d in ipairs(pg:GetDescendants()) do
-            if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
-                local vis = true
-                local p = d.Parent
-                while p and p ~= pg do
-                    if p:IsA("GuiObject") and not p.Visible then vis = false; break end
-                    p = p.Parent
-                end
-                if vis then
-                    local t = ""
-                    pcall(function() t = tostring(d.Text or "") end)
-                    table.insert(o, { b = d, t = t:lower(), n = d.Name:lower() })
+            if d:IsA("GuiButton") and d.Visible then
+                if not isDescendantOf(d, CTX.gui) then
+                    local vis = true
+                    local p = d.Parent
+                    while p and p ~= pg do
+                        if p:IsA("GuiObject") and not p.Visible then vis = false; break end
+                        p = p.Parent
+                    end
+                    if vis then
+                        local parts = {}
+                        if d:IsA("TextButton") and d.Text ~= "" then
+                            table.insert(parts, d.Text)
+                        end
+                        for _, ch in ipairs(d:GetDescendants()) do
+                            if ch:IsA("TextLabel") and ch.Text ~= "" then
+                                table.insert(parts, ch.Text)
+                            end
+                        end
+                        if #parts == 0 then table.insert(parts, d.Name) end
+                        local raw = table.concat(parts, " ")
+                        table.insert(o, {
+                            b = d,
+                            t = norm(raw),
+                            raw = raw,
+                            n = norm(d.Name),
+                        })
+                    end
                 end
             end
         end
@@ -483,47 +515,144 @@ local function __main()
         pcall(function() if type(firesignal) == "function" then firesignal(b.Activated) end end)
     end
 
-    local function clickMatch(pats)
+    local function clickExact(text, exclude)
+        text = norm(text)
         for _, bb in ipairs(btns()) do
-            for _, p in ipairs(pats) do
-                if string.find(bb.t, p, 1, true) or string.find(bb.n, p, 1, true) then
+            if bb.t == text then
+                if not exclude or not string.find(bb.t, exclude, 1, true) then
                     fire(bb.b)
-                    return true
+                    return true, bb
                 end
             end
         end
         return false
     end
 
-    local function autoChoose()
-        clickMatch({"solo", "sendiri", "time trial", "timetrial", "latihan", "practice"})
-        task.wait(0.2)
-        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 1
-        local done = false
+    local function clickContains(pat, exclude)
+        pat = norm(pat)
         for _, bb in ipairs(btns()) do
-            if bb.t == tostring(laps) or bb.t == (tostring(laps) .. " lap") or bb.t == (tostring(laps) .. " laps") then
-                fire(bb.b)
-                done = true
-                break
-            end
-        end
-        if not done then
-            for _, bb in ipairs(btns()) do
-                if bb.t == "+" or string.find(bb.t, "tambah", 1, true) or string.find(bb.t, "plus", 1, true) then
-                    for i = 1, math.max(0, laps - 1) do fire(bb.b); task.wait(0.1) end
-                    done = true
-                    break
+            if string.find(bb.t, pat, 1, true) then
+                if not exclude or not string.find(bb.t, exclude, 1, true) then
+                    fire(bb.b)
+                    return true, bb
                 end
             end
         end
-        task.wait(0.2)
-        clickMatch({"mulai", "start", "join", "gabung", "go", "enter"})
+        return false
+    end
+
+    local function matchLapsButton(bb, laps)
+        local s = tostring(laps)
+        return string.find(bb.t, s, 1, true) ~= nil
+            and string.find(bb.t, "lap", 1, true) ~= nil
+    end
+
+    local function findMyRoomStart()
+        local nameLow = lp.Name:lower()
+        local starts = {}
+        for _, bb in ipairs(btns()) do
+            if bb.t == "start" or bb.t == "start race" then
+                table.insert(starts, bb)
+            end
+        end
+
+        -- 1) cari START yang satu container dengan nama player
+        for _, bb in ipairs(starts) do
+            local node = bb.b.Parent
+            local depth = 0
+            while node and node ~= pg and depth < 8 do
+                local foundName = false
+                local racing = false
+                for _, d in ipairs(node:GetDescendants()) do
+                    if d:IsA("TextLabel") or d:IsA("TextButton") then
+                        local txt = tostring(d.Text or "")
+                        if string.find(txt:lower(), nameLow, 1, true) then
+                            foundName = true
+                        end
+                        if string.find(txt:lower(), "racing", 1, true) then
+                            racing = true
+                        end
+                    end
+                end
+                if foundName and not racing then
+                    return bb
+                end
+                node = node.Parent
+                depth = depth + 1
+            end
+        end
+
+        -- 2) fallback: kalau hanya ada 1 tombol START dan nama player muncul di layar
+        if #starts == 1 then
+            local anyName = false
+            for _, d in ipairs(pg:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Visible then
+                    if string.find(tostring(d.Text or ""):lower(), nameLow, 1, true) then
+                        anyName = true
+                        break
+                    end
+                end
+            end
+            if anyName then return starts[1] end
+        end
+
+        return nil
+    end
+
+    local function doHostFlow(laps)
+        laps = tonumber(laps) or 20
+
+        -- Step 1: klik Host Race
+        local okHostRace = clickExact("host race")
+        if not okHostRace then
+            -- coba contains sebagai cadangan
+            okHostRace = clickContains("host race")
+        end
+        task.wait(0.7)
+
+        -- Step 2: pilih 20 Laps
+        local lapClicked = false
+        for _, bb in ipairs(btns()) do
+            if matchLapsButton(bb, laps) then
+                fire(bb.b)
+                lapClicked = true
+                break
+            end
+        end
+        task.wait(0.35)
+
+        -- pastikan mode Circuit terpilih (kalau tombol Circuit ada dan exact)
+        for _, bb in ipairs(btns()) do
+            if bb.t == "circuit" then
+                fire(bb.b)
+                break
+            end
+        end
+        task.wait(0.25)
+
+        -- Step 3: klik tombol Host hijau di modal (exact "host", bukan "host race")
+        local okHostBtn = clickExact("host")
+        task.wait(1.0)
+
+        -- Step 4: cari room dengan nama player sendiri dan tekan START
+        local dl = os.clock() + 18
+        while os.clock() < dl and not CTX.stop do
+            local myStart = findMyRoomStart()
+            if myStart then
+                fire(myStart.b)
+                task.wait(0.5)
+                return true
+            end
+            task.wait(0.4)
+        end
+
+        return false
     end
 
     local function diagList()
         local o = {}
         for _, bb in ipairs(btns()) do
-            table.insert(o, (bb.t ~= "" and bb.t or bb.n))
+            table.insert(o, bb.t)
         end
         return table.concat(o, " | ")
     end
@@ -625,7 +754,7 @@ local function __main()
     end
 
     local br, bp, bl, ba, bd, bst
-    local doStart
+    local doStart, runCycle
 
     local function upd()
         if S.diagUntil and os.clock() < S.diagUntil then return end
@@ -690,7 +819,6 @@ local function __main()
         end
     end)
 
-    -- START: lebar = gabungan 4 tombol (REC+STOP+PLAY+LOOP: 26..200 = 174)
     bst = mk("START", 26, 174, Color3.fromRGB(35, 120, 60), function()
         if doStart then doStart() end
     end, 4)
@@ -763,8 +891,7 @@ local function __main()
     end, 60)
 
     ---------------------------------------------------------------
-    -- 2.7) START: teleport ke kotak hijau -> pilih 20 lap -> start ->
-    --      PLAY + LOOP -> otomatis ulangi
+    -- 2.7) TELEPORT KE KOTAK HIJAU + SIKLUS HOST RACE 20 LAPS
     ---------------------------------------------------------------
     local function teleportToStartArea(r)
         if not r then return false end
@@ -802,44 +929,58 @@ local function __main()
         return r or AUTO.race
     end
 
-    local function runCycle()
+    local function waitPhaseRunning(r, timeout)
+        local dl = os.clock() + (timeout or 30)
+        while os.clock() < dl and not CTX.stop do
+            if r and r:GetAttribute("RacePhase") == "Running" then
+                AUTO.race = r
+                return true
+            end
+            local v = getV()
+            if v then
+                local nr = nearRace(v:GetPivot().Position)
+                if nr then
+                    AUTO.race = nr
+                    if nr:GetAttribute("RacePhase") == "Running" then
+                        return true
+                    end
+                end
+            end
+            task.wait(0.2)
+        end
+        return false
+    end
+
+    runCycle = function()
         local r = findBestRace()
         if not r then
             stt.Text = "race tidak ditemukan"
             return false
         end
         AUTO.race = r
+
+        -- 1) teleport ke kotak hijau (StartingArea)
         if not teleportToStartArea(r) then
             stt.Text = "gagal teleport"
             return false
         end
         task.wait(1.2)
 
-        local tries = 0
-        local running = false
-        while tries < 15 and not CTX.stop do
-            autoChoose()
-            task.wait(1.0)
-            if r:GetAttribute("RacePhase") == "Running" then
-                running = true
-                break
-            end
-            local vv = getV()
-            if vv then
-                local nr = nearRace(vv:GetPivot().Position)
-                if nr and nr:GetAttribute("RacePhase") == "Running" then
-                    running = true
-                    AUTO.race = nr
-                    break
-                end
-            end
-            tries = tries + 1
-        end
-        if not running then
-            stt.Text = "gagal masuk pertandingan"
+        -- 2) Host Race -> 20 Laps -> Circuit -> Host -> START room sendiri
+        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
+        local okFlow = doHostFlow(laps)
+        if not okFlow then
+            stt.Text = "gagal host/start room"
             return false
         end
 
+        -- 3) tunggu RacePhase == Running
+        if not waitPhaseRunning(r, 30) then
+            stt.Text = "race tidak Running"
+            return false
+        end
+
+        -- 4) aktifkan LOOP ON + PLAY
         while S.play and not CTX.stop do task.wait(0.1) end
         S.loop = true
         bl.Text = "LOOP ON"
@@ -870,52 +1011,31 @@ local function __main()
     end
 
     ---------------------------------------------------------------
-    -- 2.8) AUTO RESTART (dipakai START & AUTO ON)
+    -- 2.8) AUTO RESTART SAAT RACE SELESAI
     ---------------------------------------------------------------
     task.spawn(function()
         while not CTX.stop do
             task.wait(0.3)
             if AUTO.enabled and not AUTO.busy and not S.rec then
-                local v = getV()
-                local r = nil
-                if v then r = nearRace(v:GetPivot().Position) end
-                if not r then r = AUTO.race end
+                local r = AUTO.race or findBestRace()
                 if r then
                     AUTO.race = r
                     local ph = r:GetAttribute("RacePhase")
-                    local laps = r:GetAttribute("numberOfLaps")
-                    if type(laps) == "number" and laps > 0 then
-                        if not AUTO_LAPS_OVERRIDE then AUTO.laps = laps end
-                    end
                     if ph == "Running" then
                         AUTO.lastPhase = "Running"
-                    elseif AUTO.lastPhase == "Running" then
+                    elseif AUTO.lastPhase == "Running" and ph ~= "Running" then
                         AUTO.lastPhase = "End"
                         AUTO.busy = true
                         S.stop = true
-                        task.wait(0.8)
-                        teleportToStartArea(r)
                         task.wait(1.2)
-                        local tries = 0
-                        while tries < 15 and not CTX.stop do
-                            autoChoose()
-                            task.wait(1.0)
-                            if r:GetAttribute("RacePhase") == "Running" then break end
-                            local vv = getV()
-                            if vv then
-                                local nr = nearRace(vv:GetPivot().Position)
-                                if nr and nr:GetAttribute("RacePhase") == "Running" then break end
+                        task.spawn(function()
+                            local ok, err = pcall(runCycle)
+                            if not ok then
+                                stt.Text = "ERR: " .. tostring(err)
                             end
-                            tries = tries + 1
-                        end
-                        while S.play and not CTX.stop do task.wait(0.1) end
-                        S.loop = true
-                        bl.Text = "LOOP ON"
-                        bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
-                        S.stop = false
-                        AUTO.busy = false
-                        AUTO.lastPhase = "Running"
-                        startPlay()
+                            AUTO.busy = false
+                            upd()
+                        end)
                     end
                 end
             end
