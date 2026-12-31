@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS
--- FIX: deteksi selesai hanya dari modal hasil (Prizes + Close), bukan RacePhase
+-- FIX v37: visibilitas modal hasil kini memeriksa LayerCollector.Enabled + GuiObject.Visible
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=36"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=37"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -453,6 +453,21 @@ local function __main()
         return false
     end
 
+    -- FIX: cek visibilitas sebenarnya (ScreenGui/BillboardGui/SurfaceGui Enabled + Visible)
+    local function isShown(inst)
+        local p = inst
+        while p and p ~= pg do
+            if p:IsA("LayerCollector") then
+                local okE, en = pcall(function() return p.Enabled end)
+                if okE and en == false then return false end
+            elseif p:IsA("GuiObject") then
+                if not p.Visible then return false end
+            end
+            p = p.Parent
+        end
+        return true
+    end
+
     local function norm(s)
         s = tostring(s or ""):lower()
         s = s:gsub("✓", ""):gsub("•", ""):gsub("%s+", " ")
@@ -464,32 +479,24 @@ local function __main()
         local o = {}
         for _, d in ipairs(pg:GetDescendants()) do
             if d:IsA("GuiButton") and d.Visible then
-                if not isDescendantOf(d, CTX.gui) then
-                    local vis = true
-                    local p = d.Parent
-                    while p and p ~= pg do
-                        if p:IsA("GuiObject") and not p.Visible then vis = false; break end
-                        p = p.Parent
+                if not isDescendantOf(d, CTX.gui) and isShown(d) then
+                    local parts = {}
+                    if d:IsA("TextButton") and d.Text ~= "" then
+                        table.insert(parts, d.Text)
                     end
-                    if vis then
-                        local parts = {}
-                        if d:IsA("TextButton") and d.Text ~= "" then
-                            table.insert(parts, d.Text)
+                    for _, ch in ipairs(d:GetDescendants()) do
+                        if ch:IsA("TextLabel") and ch.Text ~= "" then
+                            table.insert(parts, ch.Text)
                         end
-                        for _, ch in ipairs(d:GetDescendants()) do
-                            if ch:IsA("TextLabel") and ch.Text ~= "" then
-                                table.insert(parts, ch.Text)
-                            end
-                        end
-                        if #parts == 0 then table.insert(parts, d.Name) end
-                        local raw = table.concat(parts, " ")
-                        table.insert(o, {
-                            b = d,
-                            t = norm(raw),
-                            raw = raw,
-                            n = norm(d.Name),
-                        })
                     end
+                    if #parts == 0 then table.insert(parts, d.Name) end
+                    local raw = table.concat(parts, " ")
+                    table.insert(o, {
+                        b = d,
+                        t = norm(raw),
+                        raw = raw,
+                        n = norm(d.Name),
+                    })
                 end
             end
         end
@@ -538,10 +545,11 @@ local function __main()
         return false
     end
 
+    -- FIX: cek modal hasil dengan visibilitas sebenarnya
     local function isResultModalVisible()
         local hasPrizes = false
         for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Visible then
+            if d:IsA("TextLabel") and d.Visible and isShown(d) then
                 if string.find(norm(d.Text), "prize", 1, true) then
                     hasPrizes = true
                     break
@@ -600,7 +608,7 @@ local function __main()
         if #starts == 1 then
             local anyName = false
             for _, d in ipairs(pg:GetDescendants()) do
-                if d:IsA("TextLabel") and d.Visible then
+                if d:IsA("TextLabel") and d.Visible and isShown(d) then
                     if string.find(tostring(d.Text or ""):lower(), nameLow, 1, true) then
                         anyName = true
                         break
@@ -964,7 +972,6 @@ local function __main()
         local dlp = os.clock() + 3
         while S.play and os.clock() < dlp do task.wait(0.05) end
 
-        -- Tutup modal hasil kalau sedang tampil (dipanggil dari deteksi modal)
         clickCloseNow()
         task.wait(0.5)
 
@@ -1007,6 +1014,7 @@ local function __main()
         AUTO_LAPS_OVERRIDE = 3
         AUTO.laps = 3
         AUTO.enabled = true
+        AUTO.lastTrigger = os.clock()
         ba.Text = "AUTO ON"
         AUTO.busy = true
         S.stop = true
@@ -1021,13 +1029,19 @@ local function __main()
         end)
     end
 
-    -- Monitor: hanya trigger saat modal hasil (Prizes + Close) tampil
+    -- Monitor: trigger hanya saat modal hasil benar-benar tampil (ScreenGui enabled + Visible)
+    -- dan race tidak sedang Running
     task.spawn(function()
         while not CTX.stop do
             task.wait(0.25)
             if AUTO.enabled and not AUTO.busy and not S.rec then
                 if os.clock() - AUTO.lastTrigger >= 10 then
-                    if isResultModalVisible() then
+                    local r = AUTO.race
+                    local running = false
+                    if r and r.Parent then
+                        running = r:GetAttribute("RacePhase") == "Running"
+                    end
+                    if not running and isResultModalVisible() then
                         AUTO.lastTrigger = os.clock()
                         AUTO.busy = true
                         S.stop = true
