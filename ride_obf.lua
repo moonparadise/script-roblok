@@ -1,4 +1,4 @@
--- ride_obf.lua — Langkah 15: perekam gerakan + replay, UI transparan ringkas
+-- ride_obf.lua — Langkah 16: perekam + replay, panel sama, plus indikator REC yang jelas
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UIS = game:GetService("UserInputService")
@@ -11,7 +11,7 @@ for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiag
 end
 
 local CONFIG = { SAMPLE_HZ = 30, MAX_SECONDS = 240, LOOP_DELAY = 0.5, SAVE_NAME = "replay_lap.json" }
-local S = { recording = false, replaying = false, samples = {}, recStart = 0, loop = false, stop = false }
+local S = { recording = false, replaying = false, waitingRec = false, samples = {}, recStart = 0, loop = false, stop = false }
 
 local log = function(m) print("[REPLAY]", m) end
 local updateStatus, startRecording, runReplayLoop
@@ -88,7 +88,6 @@ local function sampleOnce(veh, seat, char, hum)
     }
 end
 
--- ===== apply satu sampel saat replay =====
 local function applySample(veh, seat, char, hum, s)
     local pos = Vector3.new(s.px, s.py, s.pz)
     local look = Vector3.new(s.lx, s.ly, s.lz)
@@ -114,7 +113,6 @@ local function applySample(veh, seat, char, hum, s)
     end
 end
 
--- ===== simpan / muat =====
 local function saveSamples()
     if #S.samples == 0 then return end
     local data = { hz = CONFIG.SAMPLE_HZ, samples = S.samples }
@@ -139,7 +137,6 @@ local function loadSamples()
     return false
 end
 
--- ===== replay =====
 local function replayOnce()
     local veh, seat, char, hum = getSeatAndVeh()
     if not veh or not seat then return false end
@@ -159,7 +156,7 @@ local function replayOnce()
     return true
 end
 
--- ===== UI transparan =====
+-- ===== UI panel (sama seperti sebelumnya) =====
 local gui = Instance.new("ScreenGui")
 gui.Name = "ReplayGUI"
 gui.ResetOnSpawn = false
@@ -226,6 +223,65 @@ local function mkBtn(text, x, w, color, fn)
     return b
 end
 
+-- ===== indikator REC (pil tengah atas + bingkai layar) =====
+local ind = Instance.new("Frame")
+ind.Name = "RecIndicator"
+ind.AnchorPoint = Vector2.new(0.5, 0)
+ind.Position = UDim2.new(0.5, 0, 0, 10)
+ind.Size = UDim2.new(0, 176, 0, 32)
+ind.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+ind.BackgroundTransparency = 0.25
+ind.Visible = false
+ind.Active = false
+ind.Parent = gui
+
+local indCorner = Instance.new("UICorner")
+indCorner.CornerRadius = UDim.new(1, 0)
+indCorner.Parent = ind
+
+local indStroke = Instance.new("UIStroke")
+indStroke.Color = Color3.fromRGB(255, 70, 70)
+indStroke.Thickness = 1.5
+indStroke.Transparency = 0.4
+indStroke.Parent = ind
+
+local indDot = Instance.new("Frame")
+indDot.Size = UDim2.new(0, 12, 0, 12)
+indDot.AnchorPoint = Vector2.new(0, 0.5)
+indDot.Position = UDim2.new(0, 14, 0.5, 0)
+indDot.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+indDot.BorderSizePixel = 0
+indDot.Parent = ind
+local indDotC = Instance.new("UICorner")
+indDotC.CornerRadius = UDim.new(1, 0)
+indDotC.Parent = indDot
+
+local indTxt = Instance.new("TextLabel")
+indTxt.Size = UDim2.new(1, -40, 1, 0)
+indTxt.Position = UDim2.new(0, 34, 0, 0)
+indTxt.BackgroundTransparency = 1
+indTxt.Text = "REC"
+indTxt.TextColor3 = Color3.new(1, 1, 1)
+indTxt.TextSize = 15
+indTxt.Font = Enum.Font.GothamBold
+indTxt.TextXAlignment = Enum.TextXAlignment.Left
+indTxt.Parent = ind
+
+local vignette = Instance.new("Frame")
+vignette.Name = "RecVignette"
+vignette.Size = UDim2.new(1, 0, 1, 0)
+vignette.Position = UDim2.new(0, 0, 0, 0)
+vignette.BackgroundTransparency = 1
+vignette.Active = false
+vignette.Visible = false
+vignette.Parent = gui
+local vignetteStroke = Instance.new("UIStroke")
+vignetteStroke.Color = Color3.fromRGB(255, 60, 60)
+vignetteStroke.Thickness = 3
+vignetteStroke.Transparency = 0.55
+vignetteStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+vignetteStroke.Parent = vignette
+
 -- drag handle
 local dragStart, startPos, dragging = nil, nil, false
 drag.InputBegan:Connect(function(input)
@@ -255,13 +311,22 @@ updateStatus = function(extra)
     if ls and ls:FindFirstChild("Cash") then cash = tostring(ls.Cash.Value) end
     local dur = (#S.samples > 0) and S.samples[#S.samples].t or 0
     local recT = S.recording and (os.clock() - S.recStart) or 0
+    local prefix = ""
+    if S.waitingRec then prefix = "WAIT start "
+    elseif S.recording then prefix = ("REC %.1fs "):format(recT)
+    elseif S.replaying then prefix = "PLAY " end
     status.Text = ("%s%d sampel %.1fs | Cash %s%s%s"):format(
-        S.recording and ("REC " .. string.format("%.1fs ", recT)) or (S.replaying and "PLAY " or ""),
-        #S.samples, dur, cash,
+        prefix, #S.samples, dur, cash,
         seat and "" or " | no bike",
         extra and (" | " .. extra) or "")
+    status.TextColor3 = S.recording and Color3.fromRGB(255, 100, 100)
+        or S.waitingRec and Color3.fromRGB(255, 210, 90)
+        or S.replaying and Color3.fromRGB(100, 210, 255)
+        or Color3.fromRGB(0, 255, 150)
     if btnRec then
-        btnRec.BackgroundColor3 = S.recording and Color3.fromRGB(210, 45, 45) or Color3.fromRGB(35, 35, 42)
+        btnRec.BackgroundColor3 = S.recording and Color3.fromRGB(210, 45, 45)
+            or S.waitingRec and Color3.fromRGB(160, 130, 30)
+            or Color3.fromRGB(35, 35, 42)
     end
     if btnPlay then
         btnPlay.BackgroundColor3 = S.replaying and Color3.fromRGB(40, 160, 90) or Color3.fromRGB(35, 35, 42)
@@ -312,14 +377,17 @@ end
 
 -- ===== tombol =====
 btnRec = mkBtn("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
-    if S.recording or S.replaying then return end
+    if S.recording or S.replaying or S.waitingRec then return end
     task.spawn(function()
+        S.waitingRec = true
         waitRaceRunning(30)
+        S.waitingRec = false
         startRecording()
     end)
 end)
 
 mkBtn("STOP", 68, 40, Color3.fromRGB(60, 40, 40), function()
+    S.waitingRec = false
     if S.recording then S.recording = false end
     if S.replaying then S.stop = true end
 end)
@@ -339,15 +407,63 @@ btnLoop = mkBtn("LOOP OFF", 154, 46, Color3.fromRGB(45, 45, 70), function()
 end)
 
 mkBtn("✕", 204, 22, Color3.fromRGB(70, 35, 35), function()
-    S.recording = false; S.stop = true; gui:Destroy()
+    S.recording = false; S.waitingRec = false; S.stop = true; gui:Destroy()
+end)
+
+-- ===== loop indikator =====
+task.spawn(function()
+    while gui.Parent do
+        local now = os.clock()
+        if S.recording then
+            local t = now - S.recStart
+            local pulse = 0.5 + 0.5 * math.sin(now * 8)
+            ind.Visible = true
+            vignette.Visible = true
+            indDot.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+            indDot.BackgroundTransparency = 0.05 + 0.55 * pulse
+            indStroke.Color = Color3.fromRGB(255, 70, 70)
+            indStroke.Transparency = 0.35 + 0.45 * pulse
+            vignetteStroke.Color = Color3.fromRGB(255, 60, 60)
+            vignetteStroke.Transparency = 0.45 + 0.35 * pulse
+            indTxt.Text = string.format("REC  %02d:%04.1f", math.floor(t / 60), t % 60)
+            btnRec.Text = string.format("REC %ds", math.floor(t))
+        elseif S.waitingRec then
+            local pulse = 0.5 + 0.5 * math.sin(now * 4)
+            ind.Visible = true
+            vignette.Visible = false
+            indDot.BackgroundColor3 = Color3.fromRGB(255, 210, 90)
+            indDot.BackgroundTransparency = 0.15 + 0.4 * pulse
+            indStroke.Color = Color3.fromRGB(255, 210, 90)
+            indStroke.Transparency = 0.35 + 0.4 * pulse
+            indTxt.Text = "WAIT  menunggu start..."
+            btnRec.Text = "WAIT"
+        elseif S.replaying then
+            local pulse = 0.5 + 0.5 * math.sin(now * 6)
+            ind.Visible = true
+            vignette.Visible = true
+            indDot.BackgroundColor3 = Color3.fromRGB(80, 200, 255)
+            indDot.BackgroundTransparency = 0.1 + 0.5 * pulse
+            indStroke.Color = Color3.fromRGB(80, 200, 255)
+            indStroke.Transparency = 0.4 + 0.4 * pulse
+            vignetteStroke.Color = Color3.fromRGB(80, 200, 255)
+            vignetteStroke.Transparency = 0.5 + 0.3 * pulse
+            indTxt.Text = "REPLAY"
+            btnRec.Text = "REC"
+        else
+            ind.Visible = false
+            vignette.Visible = false
+            btnRec.Text = "REC"
+        end
+        task.wait(0.05)
+    end
 end)
 
 updateStatus()
-log("ReplayGUI siap (UI transparan).")
+log("ReplayGUI siap (UI transparan + indikator REC).")
 
 task.spawn(function()
     while gui.Parent do
         task.wait(0.5)
-        if not S.recording and not S.replaying then updateStatus() end
+        if not S.recording and not S.replaying and not S.waitingRec then updateStatus() end
     end
 end)
