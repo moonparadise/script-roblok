@@ -1,7 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS + AUTO CLOSE
+-- FIX: tidak teleport sebelum race selesai (End butuh RacePhase non-Running bertahan 5 detik, pakai race terkunci)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=34"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=35"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -243,7 +244,7 @@ local function __main()
     local AUTO_LAPS_OVERRIDE = 3
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = 3, busy = false, lastPhase = nil, race = nil }
+    local AUTO = { enabled = false, laps = 3, busy = false, lastPhase = nil, race = nil, endSince = nil }
     CTX.state = S
 
     local function getV()
@@ -456,7 +457,7 @@ local function __main()
     end
 
     ---------------------------------------------------------------
-    -- 2.5) HELPER tombol UI (Host Race -> 3 Laps -> Host -> START room)
+    -- 2.5) HELPER tombol UI
     ---------------------------------------------------------------
     local function isDescendantOf(inst, ancestor)
         local p = inst
@@ -542,7 +543,7 @@ local function __main()
     end
 
     local function clickCloseIfAny(timeout)
-        local dl = os.clock() + (timeout or 4)
+        local dl = os.clock() + (timeout or 6)
         while os.clock() < dl and not CTX.stop do
             for _, bb in ipairs(btns()) do
                 if bb.t == "close" or bb.t == "tutup" then
@@ -621,11 +622,9 @@ local function __main()
         end
         task.wait(0.7)
 
-        local lapClicked = false
         for _, bb in ipairs(btns()) do
             if matchLapsButton(bb, laps) then
                 fire(bb.b)
-                lapClicked = true
                 break
             end
         end
@@ -639,7 +638,7 @@ local function __main()
         end
         task.wait(0.25)
 
-        local okHostBtn = clickExact("host")
+        clickExact("host")
         task.wait(1.0)
 
         local dl = os.clock() + 18
@@ -939,19 +938,9 @@ local function __main()
     local function waitPhaseRunning(r, timeout)
         local dl = os.clock() + (timeout or 30)
         while os.clock() < dl and not CTX.stop do
-            if r and r:GetAttribute("RacePhase") == "Running" then
+            if r and r.Parent and r:GetAttribute("RacePhase") == "Running" then
                 AUTO.race = r
                 return true
-            end
-            local v = getV()
-            if v then
-                local nr = nearRace(v:GetPivot().Position)
-                if nr then
-                    AUTO.race = nr
-                    if nr:GetAttribute("RacePhase") == "Running" then
-                        return true
-                    end
-                end
             end
             task.wait(0.2)
         end
@@ -959,15 +948,21 @@ local function __main()
     end
 
     runCycle = function()
+        S.stop = true
+        task.wait(0.2)
+        local dlp = os.clock() + 3
+        while S.play and os.clock() < dlp do task.wait(0.05) end
+
         local r = findBestRace()
         if not r then
             stt.Text = "race tidak ditemukan"
             return false
         end
         AUTO.race = r
+        AUTO.endSince = nil
 
         -- tutup dialog hasil balapan (tombol Close) sebelum teleport
-        clickCloseIfAny(4)
+        clickCloseIfAny(6)
         task.wait(0.5)
 
         if not teleportToStartArea(r) then
@@ -994,6 +989,7 @@ local function __main()
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
         S.stop = false
         AUTO.lastPhase = "Running"
+        AUTO.endSince = nil
         startPlay()
         return true
     end
@@ -1018,33 +1014,48 @@ local function __main()
     end
 
     ---------------------------------------------------------------
-    -- 2.8) AUTO RESTART SAAT RACE SELESAI
+    -- 2.8) AUTO RESTART SAAT RACE SELESAI (FIX: pakai race terkunci
+    --      + RacePhase non-Running harus bertahan 5 detik)
     ---------------------------------------------------------------
     task.spawn(function()
         while not CTX.stop do
-            task.wait(0.3)
+            task.wait(0.25)
             if AUTO.enabled and not AUTO.busy and not S.rec then
-                local r = AUTO.race or findBestRace()
-                if r then
-                    AUTO.race = r
+                local r = AUTO.race
+                if r and r.Parent then
                     local ph = r:GetAttribute("RacePhase")
                     if ph == "Running" then
                         AUTO.lastPhase = "Running"
-                    elseif AUTO.lastPhase == "Running" and ph ~= "Running" then
-                        AUTO.lastPhase = "End"
-                        AUTO.busy = true
-                        S.stop = true
-                        task.wait(1.2)
-                        task.spawn(function()
-                            local ok, err = pcall(runCycle)
-                            if not ok then
-                                stt.Text = "ERR: " .. tostring(err)
-                            end
-                            AUTO.busy = false
-                            upd()
-                        end)
+                        AUTO.endSince = nil
+                    elseif AUTO.lastPhase == "Running" then
+                        if not AUTO.endSince then
+                            AUTO.endSince = os.clock()
+                        end
+                        if os.clock() - AUTO.endSince >= 5 then
+                            AUTO.endSince = nil
+                            AUTO.lastPhase = "End"
+                            AUTO.busy = true
+                            S.stop = true
+                            task.wait(1.0)
+                            local dlp = os.clock() + 4
+                            while S.play and os.clock() < dlp do task.wait(0.1) end
+                            task.spawn(function()
+                                local ok, err = pcall(runCycle)
+                                if not ok then
+                                    stt.Text = "ERR: " .. tostring(err)
+                                end
+                                AUTO.busy = false
+                                upd()
+                            end)
+                        end
                     end
+                else
+                    local nr = findBestRace()
+                    if nr then AUTO.race = nr end
+                    AUTO.endSince = nil
                 end
+            else
+                AUTO.endSince = nil
             end
         end
     end)
