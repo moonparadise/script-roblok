@@ -1,4 +1,4 @@
--- ride_obf.lua — Langkah 18: replay mulus (anchor + PivotTo), tanpa deteksi checkpoint
+-- ride_obf.lua — Langkah 22: replay unanchored + delta HRP, stop manual
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
@@ -116,22 +116,9 @@ local function replayOnce()
 
     S.replaying = true
 
-    -- pastikan karakter duduk
     if hum then
-        if seat.Occupant ~= hum then
-            pcall(function() seat:Sit(hum) end)
-            task.wait(0.05)
-        end
+        if seat.Occupant ~= hum then pcall(function() seat:Sit(hum) end) end
         pcall(function() hum.Sit = true; hum.PlatformStand = false end)
-    end
-
-    -- kunci fisika motor: anchor semua BasePart (simpan status asli)
-    local anchoredState = {}
-    for _, d in ipairs(veh:GetDescendants()) do
-        if d:IsA("BasePart") then
-            anchoredState[d] = d.Anchored
-            if not d.Anchored then pcall(function() d.Anchored = true end) end
-        end
     end
 
     local samples = S.samples
@@ -148,11 +135,11 @@ local function replayOnce()
         local span = b.t - a.t
         local alpha = span > 0 and (t - a.t) / span or 0
         if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
-        return a, b, alpha
+        return a, b, alpha, span
     end
 
     local function applyAt(t)
-        local a, b, alpha = segAt(t)
+        local a, b, alpha, span = segAt(t)
         local pos = Vector3.new(
             a.px + (b.px - a.px) * alpha,
             a.py + (b.py - a.py) * alpha,
@@ -167,16 +154,34 @@ local function replayOnce()
             (a.uz or 0) + ((b.uz or 0) - (a.uz or 0)) * alpha)
         local cf = makeCF(pos, look, up)
 
+        local v = Vector3.zero
+        if span > 0 then
+            v = Vector3.new((b.px - a.px) / span, (b.py - a.py) / span, (b.pz - a.pz) / span)
+        end
+
+        local c = lp.Character
+        local hrp = c and c:FindFirstChild("HumanoidRootPart")
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+
+        local before = seat.CFrame
         pcall(function() veh:PivotTo(cf) end)
 
-        -- jaga karakter tetap duduk (tanpa menyentuh HRP.CFrame)
-        local c = lp.Character
-        local h = c and c:FindFirstChildOfClass("Humanoid")
+        if hrp then
+            local delta = cf * before:Inverse()
+            pcall(function() hrp.CFrame = delta * hrp.CFrame end)
+        end
+
+        pcall(function()
+            seat.AssemblyLinearVelocity = v
+            seat.AssemblyAngularVelocity = Vector3.zero
+            seat.Throttle = 0
+            seat.Steer = 0
+        end)
+
         if h then
             if seat.Occupant ~= h then pcall(function() seat:Sit(h) end) end
             if not h.Sit then pcall(function() h.Sit = true end) end
         end
-        pcall(function() seat.Throttle = 0; seat.Steer = 0 end)
     end
 
     conn = RunService.RenderStepped:Connect(function()
@@ -184,7 +189,8 @@ local function replayOnce()
         local t = os.clock() - t0
         if t >= samples[n].t then
             pcall(function() applyAt(samples[n].t) end)
-            done = true; return
+            done = true
+            return
         end
         pcall(function() applyAt(t) end)
     end)
@@ -195,13 +201,7 @@ local function replayOnce()
     end
     if conn then conn:Disconnect() end
 
-    -- kembalikan status anchored
-    for part, was in pairs(anchoredState) do
-        pcall(function() part.Anchored = was end)
-    end
-
-    -- nolkan kecepatan motor agar tidak terlempar setelah replay
-    local _, s2 = getSeatAndVeh()
+    local s2 = getSeatAndVeh()
     if s2 then
         pcall(function()
             s2.AssemblyLinearVelocity = Vector3.zero
@@ -281,7 +281,6 @@ local function mkBtn(text, x, w, color, fn)
     return b
 end
 
--- indikator REC
 local ind = Instance.new("Frame")
 ind.Name = "RecIndicator"
 ind.AnchorPoint = Vector2.new(0.5, 0)
@@ -514,7 +513,7 @@ task.spawn(function()
 end)
 
 updateStatus()
-log("ReplayGUI siap (anchor + PivotTo, stop manual).")
+log("ReplayGUI siap (unanchored + delta HRP, stop manual).")
 
 task.spawn(function()
     while gui.Parent do
