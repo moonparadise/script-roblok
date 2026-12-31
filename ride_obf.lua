@@ -1,7 +1,7 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS + AUTO CLOSE
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=33"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=34"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -541,6 +541,21 @@ local function __main()
         return false
     end
 
+    local function clickCloseIfAny(timeout)
+        local dl = os.clock() + (timeout or 4)
+        while os.clock() < dl and not CTX.stop do
+            for _, bb in ipairs(btns()) do
+                if bb.t == "close" or bb.t == "tutup" then
+                    fire(bb.b)
+                    task.wait(0.5)
+                    return true
+                end
+            end
+            task.wait(0.2)
+        end
+        return false
+    end
+
     local function matchLapsButton(bb, laps)
         local s = tostring(laps)
         return string.find(bb.t, s, 1, true) ~= nil
@@ -950,6 +965,10 @@ local function __main()
             return false
         end
         AUTO.race = r
+
+        -- tutup dialog hasil balapan (tombol Close) sebelum teleport
+        clickCloseIfAny(4)
+        task.wait(0.5)
 
         if not teleportToStartArea(r) then
             stt.Text = "gagal teleport"
