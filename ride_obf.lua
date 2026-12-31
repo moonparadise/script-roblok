@@ -1,7 +1,7 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=32"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=33"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -456,7 +456,7 @@ local function __main()
     end
 
     ---------------------------------------------------------------
-    -- 2.5) HELPER tombol UI (Host Race -> 20 Laps -> Host -> START room)
+    -- 2.5) HELPER tombol UI (Host Race -> 3 Laps -> Host -> START room)
     ---------------------------------------------------------------
     local function isDescendantOf(inst, ancestor)
         local p = inst
@@ -556,7 +556,6 @@ local function __main()
             end
         end
 
-        -- 1) cari START yang satu container dengan nama player
         for _, bb in ipairs(starts) do
             local node = bb.b.Parent
             local depth = 0
@@ -582,7 +581,6 @@ local function __main()
             end
         end
 
-        -- 2) fallback: kalau hanya ada 1 tombol START dan nama player muncul di layar
         if #starts == 1 then
             local anyName = false
             for _, d in ipairs(pg:GetDescendants()) do
@@ -600,17 +598,14 @@ local function __main()
     end
 
     local function doHostFlow(laps)
-        laps = tonumber(laps) or 20
+        laps = tonumber(laps) or 3
 
-        -- Step 1: klik Host Race
         local okHostRace = clickExact("host race")
         if not okHostRace then
-            -- coba contains sebagai cadangan
             okHostRace = clickContains("host race")
         end
         task.wait(0.7)
 
-        -- Step 2: pilih 20 Laps
         local lapClicked = false
         for _, bb in ipairs(btns()) do
             if matchLapsButton(bb, laps) then
@@ -621,7 +616,6 @@ local function __main()
         end
         task.wait(0.35)
 
-        -- pastikan mode Circuit terpilih (kalau tombol Circuit ada dan exact)
         for _, bb in ipairs(btns()) do
             if bb.t == "circuit" then
                 fire(bb.b)
@@ -630,11 +624,9 @@ local function __main()
         end
         task.wait(0.25)
 
-        -- Step 3: klik tombol Host hijau di modal (exact "host", bukan "host race")
         local okHostBtn = clickExact("host")
         task.wait(1.0)
 
-        -- Step 4: cari room dengan nama player sendiri dan tekan START
         local dl = os.clock() + 18
         while os.clock() < dl and not CTX.stop do
             local myStart = findMyRoomStart()
@@ -891,7 +883,7 @@ local function __main()
     end, 60)
 
     ---------------------------------------------------------------
-    -- 2.7) TELEPORT KE KOTAK HIJAU + SIKLUS HOST RACE 20 LAPS
+    -- 2.7) TELEPORT KE KOTAK HIJAU + SIKLUS HOST RACE 3 LAPS
     ---------------------------------------------------------------
     local function teleportToStartArea(r)
         if not r then return false end
@@ -959,14 +951,12 @@ local function __main()
         end
         AUTO.race = r
 
-        -- 1) teleport ke kotak hijau (StartingArea)
         if not teleportToStartArea(r) then
             stt.Text = "gagal teleport"
             return false
         end
         task.wait(1.2)
 
-        -- 2) Host Race -> 20 Laps -> Circuit -> Host -> START room sendiri
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 3
         local okFlow = doHostFlow(laps)
         if not okFlow then
@@ -974,13 +964,11 @@ local function __main()
             return false
         end
 
-        -- 3) tunggu RacePhase == Running
         if not waitPhaseRunning(r, 30) then
             stt.Text = "race tidak Running"
             return false
         end
 
-        -- 4) aktifkan LOOP ON + PLAY
         while S.play and not CTX.stop do task.wait(0.1) end
         S.loop = true
         bl.Text = "LOOP ON"
@@ -994,7 +982,7 @@ local function __main()
     doStart = function()
         if S.rec or AUTO.busy then return end
         AUTO_LAPS_OVERRIDE = 3
-        AUTO.laps = 20
+        AUTO.laps = 3
         AUTO.enabled = true
         ba.Text = "AUTO ON"
         AUTO.busy = true
