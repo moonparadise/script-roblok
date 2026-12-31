@@ -1,5 +1,5 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
 -- FIX v37: visibilitas modal hasil kini memeriksa LayerCollector.Enabled + GuiObject.Visible
 -- Pakai:
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=37"))()
@@ -1002,6 +1002,7 @@ local function __main()
         end
 
         while S.play and not CTX.stop do task.wait(0.1) end
+        task.wait(3)
         S.loop = true
         bl.Text = "LOOP ON"
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
