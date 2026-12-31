@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v37: visibilitas modal hasil kini memeriksa LayerCollector.Enabled + GuiObject.Visible
+-- FIX v38: wait 3s hanya untuk start ke-2 dst + pencocokan tombol lap lebih ketat
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=37"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=38"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -565,10 +565,19 @@ local function __main()
         return false
     end
 
+    -- FIX: pencocokan tombol lap ketat.
+    -- Hanya cocok bila angka lap menempel langsung dengan kata "lap"
+    -- (mis. "20 lap", "20 laps", "laps 20", "lap 20") atau tombol berisi
+    -- angka itu saja. Mencegah tombol "3 laps" yang punya teks hadiah
+    -- seperti "20 cash" ikut cocok untuk target 20.
     local function matchLapsButton(bb, laps)
         local s = tostring(laps)
-        return string.find(bb.t, s, 1, true) ~= nil
-            and string.find(bb.t, "lap", 1, true) ~= nil
+        local t = bb.t
+        local e = s:gsub("(%W)", "%%%1")
+        if string.find(t, e .. "[%s:]*laps?") then return true end
+        if string.find(t, "laps?[%s:]*" .. e) then return true end
+        if t == s then return true end
+        return false
     end
 
     local function findMyRoomStart()
@@ -966,7 +975,7 @@ local function __main()
         return false
     end
 
-    runCycle = function()
+    runCycle = function(isFirst)
         S.stop = true
         task.wait(0.2)
         local dlp = os.clock() + 3
@@ -1002,7 +1011,9 @@ local function __main()
         end
 
         while S.play and not CTX.stop do task.wait(0.1) end
-        task.wait(3)
+        if not isFirst then
+            task.wait(3)
+        end
         S.loop = true
         bl.Text = "LOOP ON"
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
@@ -1022,7 +1033,7 @@ local function __main()
         S.stop = true
         task.wait(0.3)
         task.spawn(function()
-            local ok, err = pcall(runCycle)
+            local ok, err = pcall(runCycle, true)
             if not ok then
                 stt.Text = "ERR: " .. tostring(err)
             end
