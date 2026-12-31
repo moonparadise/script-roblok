@@ -229,10 +229,10 @@ local function __main()
     end)
 
     local SPEED = 1.9
-    local AUTO_LAPS_OVERRIDE = 3
+    local AUTO_LAPS_OVERRIDE = 20
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = 3, busy = false, lastTrigger = 0 }
+    local AUTO = { enabled = false, laps = 20, busy = false, lastTrigger = 0 }
     CTX.state = S
 
     local function getV()
@@ -622,7 +622,7 @@ local function __main()
     end
 
     local function doHostFlow(laps)
-        laps = tonumber(laps) or 3
+        laps = tonumber(laps) or 20
 
         local okHostRace = false
         local dl = os.clock() + 5
@@ -974,6 +974,7 @@ local function __main()
 
         clickCloseNow()
         task.wait(0.5)
+        task.wait(15)
 
         local r = findBestRace()
         if not r then
@@ -988,7 +989,7 @@ local function __main()
         end
         task.wait(1.2)
 
-        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 3
+        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
         local okFlow = doHostFlow(laps)
         if not okFlow then
             stt.Text = "gagal host/start room"
@@ -1011,8 +1012,8 @@ local function __main()
 
     doStart = function()
         if S.rec or AUTO.busy then return end
-        AUTO_LAPS_OVERRIDE = 3
-        AUTO.laps = 3
+        AUTO_LAPS_OVERRIDE = 20
+        AUTO.laps = 20
         AUTO.enabled = true
         AUTO.lastTrigger = os.clock()
         ba.Text = "AUTO ON"
