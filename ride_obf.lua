@@ -1,34 +1,23 @@
--- ride_obf.lua — Langkah 9: capture checkpoint 1 lap manual + teleport loop
+-- ride_obf.lua — Langkah 15: perekam gerakan + replay, UI transparan ringkas
 local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 
-for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiagGUI","RekamGUI","TeleportGUI","AutoLapGUI"}) do
+for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiagGUI",
+    "RekamGUI","TeleportGUI","AutoLapGUI","ReplayGUI"}) do
     local g = pg:FindFirstChild(n); if g then g:Destroy() end
 end
 
-local CONFIG = {
-    POLL_HZ           = 20,
-    TELEPORT_INTERVAL = 0.7,
-    BOX_MARGIN        = -2,   -- deteksi sedikit di dalam kotak checkpoint
-    LOOP_DELAY        = 1.2,
-    MIN_CP_FOR_FINISH = 5,    -- CP start dianggap finish kalau sudah lewat >=5 checkpoint
-}
+local CONFIG = { SAMPLE_HZ = 30, MAX_SECONDS = 240, LOOP_DELAY = 0.5, SAVE_NAME = "replay_lap.json" }
+local S = { recording = false, replaying = false, samples = {}, recStart = 0, loop = false, stop = false }
 
-local state = "WAITING"       -- WAITING | CAPTURING | READY | TELEPORTING
-local captured = {}           -- { {name=..., cf=...}, ... }
-local inside = {}             -- [part] = bool (hysteresis)
-local lockedRace = nil        -- { model=..., cps={...}, startCpNum=... }
-local loopEnabled = false
-local stopRequested = false
-local races = {}
-local lapDone = false
+local log = function(m) print("[REPLAY]", m) end
+local updateStatus, startRecording, runReplayLoop
 
-local gui, statusBox, btnLoop
-
-local function log(msg) print("[AUTOLAP]", msg) end
-
-local function getVehicle()
+-- ===== deteksi motor =====
+local function getSeatAndVeh()
     local char = lp.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local seat = hum and hum.SeatPart
@@ -36,296 +25,329 @@ local function getVehicle()
         local veh = seat:FindFirstAncestorOfClass("Model")
         if veh then return veh, seat, char, hum end
     end
+    local vehicles = workspace:FindFirstChild("Vehicles")
+    local folder = vehicles and vehicles:FindFirstChild(lp.Name)
+    if folder then
+        for _, ch in ipairs(folder:GetChildren()) do
+            if ch:IsA("Model") then
+                local s = ch:FindFirstChildWhichIsA("VehicleSeat", true)
+                if s then return ch, s, char, hum end
+            end
+        end
+    end
     return nil, nil, char, hum
 end
 
-local function refreshRaces()
-    races = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
+local function getNearestRace(pos)
+    local best, bd = nil, math.huge
+    for _, d in ipairs(workspace:GetChildren()) do
         if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
-            local cpFolder = d.Checkpoints
-            local cps = {}
-            for _, p in ipairs(cpFolder:GetChildren()) do
-                if p:IsA("BasePart") then table.insert(cps, p) end
-            end
-            if #cps > 0 then
-                local startArea = d:FindFirstChild("StartingArea")
-                local anchor = startArea and startArea.Position or cps[1].Position
-                local startNum = tonumber(d:GetAttribute("StartCheckpoint")) or 1
-                table.insert(races, {
-                    model = d, cps = cps, anchor = anchor, startCpNum = startNum
-                })
-            end
+            local sa = d:FindFirstChild("StartingArea")
+            local anchor = sa and sa.Position or d:GetPivot().Position
+            local dist = (anchor - pos).Magnitude
+            if dist < bd then bd = dist; best = d end
         end
     end
+    return best
 end
 
-local function nearestRace(pos)
-    local best, bestDist = nil, math.huge
-    for _, r in ipairs(races) do
-        local d = (r.anchor - pos).Magnitude
-        if d < bestDist then bestDist = d; best = r end
-    end
-    return best, bestDist
-end
-
-local function insideCheckpoint(cp, pos)
-    local rel = cp.CFrame:PointToObjectSpace(pos)
-    local half = cp.Size * 0.5
-    local m = CONFIG.BOX_MARGIN
-    return math.abs(rel.X) <= math.max(half.X + m, 0.5)
-       and math.abs(rel.Y) <= math.max(half.Y + m, 0.5)
-       and math.abs(rel.Z) <= math.max(half.Z + m, 0.5)
-end
-
-local function captureTick(seat)
-    if state ~= "WAITING" and state ~= "CAPTURING" then return end
-    if lapDone then return end
-
-    local race = lockedRace or nearestRace(seat.Position)
-    if not race then return end
-
-    for _, cp in ipairs(race.cps) do
-        local isIn = insideCheckpoint(cp, seat.Position)
-        if isIn then
-            if not inside[cp] then
-                inside[cp] = true
-                if not lockedRace then
-                    lockedRace = race
-                    log("Race terkunci: " .. race.model.Name)
-                end
-                table.insert(captured, { name = cp.Name, cf = seat.CFrame })
-                log(("CAPTURE %d: %s"):format(#captured, cp.Name))
-                state = "CAPTURING"
-
-                local num = tonumber(cp.Name:match("(%d+)$"))
-                if num == race.startCpNum and #captured >= CONFIG.MIN_CP_FOR_FINISH then
-                    lapDone = true
-                    state = "READY"
-                    log("FINISH lap terdeteksi (CP " .. cp.Name .. ")")
-                end
-            end
-        else
-            if inside[cp] then inside[cp] = false end
+local function waitRaceRunning(maxWait)
+    local deadline = os.clock() + (maxWait or 30)
+    while os.clock() < deadline do
+        local veh = getSeatAndVeh()
+        if veh then
+            local race = getNearestRace(veh:GetPivot().Position)
+            if race and race:GetAttribute("RacePhase") == "Running" then return true end
         end
+        task.wait(0.1)
     end
+    return false
 end
 
-local function zeroVel(veh, char)
-    if veh then
-        for _, p in ipairs(veh:GetDescendants()) do
-            if p:IsA("BasePart") then
-                pcall(function()
-                    p.AssemblyLinearVelocity = Vector3.zero
-                    p.AssemblyAngularVelocity = Vector3.zero
-                end)
-            end
-        end
+-- ===== sampel =====
+local function sampleOnce(veh, seat, char, hum)
+    local pivot = veh:GetPivot()
+    local pos = pivot.Position
+    local look = pivot.LookVector
+    local lv = seat.AssemblyLinearVelocity
+    local av = seat.AssemblyAngularVelocity
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local rx, ry, rz = 0, 2, 0
+    if hrp then
+        local rel = seat.CFrame:ToObjectSpace(hrp.CFrame)
+        rx, ry, rz = rel.Position.X, rel.Position.Y, rel.Position.Z
     end
+    return {
+        t = os.clock() - S.recStart,
+        px = pos.X, py = pos.Y, pz = pos.Z,
+        lx = look.X, ly = look.Y, lz = look.Z,
+        vx = lv.X, vy = lv.Y, vz = lv.Z,
+        ax = av.X, ay = av.Y, az = av.Z,
+        thr = seat.Throttle, str = seat.Steer,
+        rx = rx, ry = ry, rz = rz,
+    }
+end
+
+-- ===== apply satu sampel saat replay =====
+local function applySample(veh, seat, char, hum, s)
+    local pos = Vector3.new(s.px, s.py, s.pz)
+    local look = Vector3.new(s.lx, s.ly, s.lz)
+    local cf = CFrame.lookAt(pos, pos + look)
+
+    local ok = pcall(function() veh:PivotTo(cf) end)
+    if not ok then pcall(function() seat.CFrame = cf end) end
+
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
         pcall(function()
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
+            hrp.CFrame = seat.CFrame * CFrame.new(s.rx or 0, s.ry or 2, s.rz or 0)
         end)
     end
-end
 
-local function teleportVehicle(veh, seat, char, hum, targetCF)
-    zeroVel(veh, char)
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local rel = nil
-    if hrp then rel = seat.CFrame:ToObjectSpace(hrp.CFrame) end
+    pcall(function()
+        seat.AssemblyLinearVelocity = Vector3.new(s.vx, s.vy, s.vz)
+        seat.AssemblyAngularVelocity = Vector3.new(s.ax, s.ay, s.az)
+    end)
 
-    local ok = pcall(function() veh:PivotTo(targetCF) end)
-    if not ok then pcall(function() seat.CFrame = targetCF end) end
-
-    if hrp then
-        pcall(function()
-            if rel then hrp.CFrame = seat.CFrame * rel
-            else hrp.CFrame = seat.CFrame * CFrame.new(0, 2, 0) end
-        end)
-    end
-    zeroVel(veh, char)
     if hum and seat.Occupant ~= hum then
         pcall(function() seat:Sit(hum) end)
     end
 end
 
--- Urutan yang dipakai untuk teleport:
--- kalau captured pertama == captured terakhir (CP1 start & finish), lewati elemen pertama.
-local function getTeleportSequence()
-    if #captured < 2 then return {} end
-    local seq = captured
-    if #captured >= 3 and captured[1].name == captured[#captured].name then
-        seq = {}
-        for i = 2, #captured do table.insert(seq, captured[i]) end
+-- ===== simpan / muat =====
+local function saveSamples()
+    if #S.samples == 0 then return end
+    local data = { hz = CONFIG.SAMPLE_HZ, samples = S.samples }
+    local ok, enc = pcall(function() return HttpService:JSONEncode(data) end)
+    if ok then
+        pcall(function() writefile(CONFIG.SAVE_NAME, enc) end)
+        log("tersimpan " .. CONFIG.SAVE_NAME .. " (" .. #S.samples .. " sampel)")
+    else
+        log("gagal encode JSON: " .. tostring(enc))
     end
-    return seq
 end
 
-local function updateStatus(extra)
-    if not statusBox then return end
-    local veh, seat = getVehicle()
-    local phase = lockedRace and tostring(lockedRace.model:GetAttribute("RacePhase")) or "-"
-    local cash = "-"
-    local ls = lp:FindFirstChild("leaderstats")
-    if ls and ls:FindFirstChild("Cash") then cash = tostring(ls.Cash.Value) end
-    local lastCp = #captured > 0 and captured[#captured].name or "-"
-    local raceName = lockedRace and lockedRace.model.Name or "-"
-    local lines = {
-        ("STATE: %s | LOOP: %s"):format(state, tostring(loopEnabled)),
-        ("RACE: %s | PHASE: %s | CASH: %s"):format(raceName, phase, cash),
-        ("CAPTURED: %d | LAST CP: %s"):format(#captured, lastCp),
-        ("SEQ TELEPORT: %d"):format(#getTeleportSequence()),
-        ("MOTOR: %s"):format(seat and seat.Parent.Name or "belum duduk"),
-    }
-    if extra then table.insert(lines, extra) end
-    statusBox.Text = table.concat(lines, "\n")
+local function loadSamples()
+    local ok, content = pcall(function() return readfile(CONFIG.SAVE_NAME) end)
+    if not ok or not content then return false end
+    local ok2, data = pcall(function() return HttpService:JSONDecode(content) end)
+    if ok2 and data and data.samples then
+        S.samples = data.samples
+        log("dimuat " .. #S.samples .. " sampel")
+        return true
+    end
+    return false
 end
 
--- ===== UI =====
-gui = Instance.new("ScreenGui")
-gui.Name = "AutoLapGUI"
+-- ===== replay =====
+local function replayOnce()
+    local veh, seat, char, hum = getSeatAndVeh()
+    if not veh or not seat then return false end
+    if #S.samples < 10 then return false end
+    S.replaying = true
+    local t0 = os.clock()
+    for i, s in ipairs(S.samples) do
+        if S.stop then break end
+        local target = t0 + s.t
+        while os.clock() < target do task.wait() end
+        veh, seat, char, hum = getSeatAndVeh()
+        if not veh or not seat then break end
+        applySample(veh, seat, char, hum, s)
+    end
+    if seat then pcall(function() seat.Throttle = 0; seat.Steer = 0 end) end
+    S.replaying = false
+    return true
+end
+
+-- ===== UI transparan =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "ReplayGUI"
 gui.ResetOnSpawn = false
 gui.Parent = pg
 
-statusBox = Instance.new("TextLabel")
-statusBox.Size = UDim2.new(0.92, 0, 0.28, 0)
-statusBox.Position = UDim2.new(0.04, 0, 0.05, 0)
-statusBox.BackgroundColor3 = Color3.fromRGB(0,0,0)
-statusBox.BackgroundTransparency = 0.15
-statusBox.TextColor3 = Color3.fromRGB(0,255,120)
-statusBox.TextSize = 14
-statusBox.TextXAlignment = Enum.TextXAlignment.Left
-statusBox.TextYAlignment = Enum.TextYAlignment.Top
-statusBox.TextWrapped = true
-statusBox.Text = "Menunggu motor & race..."
-statusBox.Parent = gui
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 232, 0, 54)
+frame.Position = UDim2.new(1, -244, 0, 78)
+frame.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
+frame.BackgroundTransparency = 0.35
+frame.Active = false
+frame.Parent = gui
 
-local function mkBtn(text, pos, color, fn)
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 255, 255)
+stroke.Transparency = 0.82
+stroke.Thickness = 1
+stroke.Parent = frame
+
+local drag = Instance.new("TextLabel")
+drag.Size = UDim2.new(0, 16, 0, 26)
+drag.Position = UDim2.new(0, 6, 0, 4)
+drag.BackgroundTransparency = 1
+drag.Text = "≡"
+drag.TextColor3 = Color3.fromRGB(200, 200, 210)
+drag.TextSize = 18
+drag.Font = Enum.Font.GothamBold
+drag.Active = true
+drag.Parent = frame
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -12, 0, 16)
+status.Position = UDim2.new(0, 6, 0, 34)
+status.BackgroundTransparency = 1
+status.Text = "siap"
+status.TextColor3 = Color3.fromRGB(0, 255, 150)
+status.TextSize = 10
+status.Font = Enum.Font.Code
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextTruncate = Enum.TextTruncate.AtEnd
+status.Active = false
+status.Parent = frame
+
+local function mkBtn(text, x, w, color, fn)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0.28, 0, 0.09, 0)
-    b.Position = pos
+    b.Size = UDim2.new(0, w, 0, 26)
+    b.Position = UDim2.new(0, x, 0, 4)
     b.BackgroundColor3 = color
-    b.TextColor3 = Color3.new(1,1,1)
-    b.TextSize = 14
+    b.BackgroundTransparency = 0.15
     b.Text = text
-    b.Parent = gui
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextSize = 11
+    b.Font = Enum.Font.GothamBold
+    b.AutoButtonColor = false
+    b.Parent = frame
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = b
     b.MouseButton1Click:Connect(fn)
     return b
 end
 
-local function runTeleportLoop()
-    if state == "TELEPORTING" then return end
-    local veh, seat, char, hum = getVehicle()
-    if not veh or not seat then updateStatus("GAGAL: duduk di motor dulu"); return end
-    local seq = getTeleportSequence()
-    if #seq < 2 then updateStatus("Belum cukup checkpoint. Selesaikan 1 lap manual dulu."); return end
+-- drag handle
+local dragStart, startPos, dragging = nil, nil, false
+drag.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
 
-    state = "TELEPORTING"
-    stopRequested = false
+-- ===== status & fungsi =====
+local btnRec, btnPlay, btnLoop
+
+updateStatus = function(extra)
+    local _, seat = getSeatAndVeh()
+    local cash = "-"
+    local ls = lp:FindFirstChild("leaderstats")
+    if ls and ls:FindFirstChild("Cash") then cash = tostring(ls.Cash.Value) end
+    local dur = (#S.samples > 0) and S.samples[#S.samples].t or 0
+    local recT = S.recording and (os.clock() - S.recStart) or 0
+    status.Text = ("%s%d sampel %.1fs | Cash %s%s%s"):format(
+        S.recording and ("REC " .. string.format("%.1fs ", recT)) or (S.replaying and "PLAY " or ""),
+        #S.samples, dur, cash,
+        seat and "" or " | no bike",
+        extra and (" | " .. extra) or "")
+    if btnRec then
+        btnRec.BackgroundColor3 = S.recording and Color3.fromRGB(210, 45, 45) or Color3.fromRGB(35, 35, 42)
+    end
+    if btnPlay then
+        btnPlay.BackgroundColor3 = S.replaying and Color3.fromRGB(40, 160, 90) or Color3.fromRGB(35, 35, 42)
+    end
+end
+
+startRecording = function()
+    if S.recording or S.replaying then return end
+    local veh, seat = getSeatAndVeh()
+    if not veh or not seat then updateStatus("duduk di motor dulu"); return end
+    S.samples = {}
+    S.recStart = os.clock()
+    S.recording = true
     task.spawn(function()
-        local lapCount = 0
-        while not stopRequested do
-            lapCount = lapCount + 1
-            for i, entry in ipairs(seq) do
-                if stopRequested then break end
-                veh, seat, char, hum = getVehicle()
-                if not veh or not seat then break end
-                teleportVehicle(veh, seat, char, hum, entry.cf)
-                updateStatus(("TELEPORT lap %d CP %d/%d: %s"):format(lapCount, i, #seq, entry.name or "?"))
-                task.wait(CONFIG.TELEPORT_INTERVAL)
+        local acc, last = 0, os.clock()
+        local dt = 1 / CONFIG.SAMPLE_HZ
+        while S.recording do
+            local now = os.clock()
+            acc = acc + (now - last); last = now
+            if acc >= dt then
+                acc = acc - dt
+                local v, s, c, h = getSeatAndVeh()
+                if v and s then table.insert(S.samples, sampleOnce(v, s, c, h)) end
+                if now - S.recStart > CONFIG.MAX_SECONDS then S.recording = false end
             end
-
-            veh, seat, char, hum = getVehicle()
-            if seat then pcall(function() seat.Throttle = 0; seat.Steer = 0 end) end
-
-            local phase = lockedRace and lockedRace.model:GetAttribute("RacePhase")
-            local ph = tostring(phase or ""):lower()
-            updateStatus(("1 lap teleport selesai. phase=%s"):format(tostring(phase)))
-
-            if not loopEnabled then break end
-            if stopRequested then break end
-            if ph ~= "" and not ph:find("running") then break end
-            if not lockedRace then break end
-            task.wait(CONFIG.LOOP_DELAY)
+            task.wait(0.01)
         end
-        veh, seat = getVehicle()
-        if seat then pcall(function() seat.Throttle = 0; seat.Steer = 0 end) end
-        state = "READY"
-        updateStatus("Teleport berhenti.")
+        saveSamples()
+        updateStatus("rekaman selesai")
     end)
 end
 
-mkBtn("MULAI TELEPORT", UDim2.new(0.04,0,0.36,0), Color3.fromRGB(40,100,40), function()
-    runTeleportLoop()
+runReplayLoop = function()
+    if S.replaying or S.recording then return end
+    S.stop = false
+    task.spawn(function()
+        if not waitRaceRunning(30) then log("race tidak Running; replay apa adanya") end
+        repeat
+            local ok = replayOnce()
+            if not ok then break end
+            if not S.loop or S.stop then break end
+            task.wait(CONFIG.LOOP_DELAY)
+            waitRaceRunning(10)
+        until S.stop
+        log("replay selesai")
+    end)
+end
+
+-- ===== tombol =====
+btnRec = mkBtn("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
+    if S.recording or S.replaying then return end
+    task.spawn(function()
+        waitRaceRunning(30)
+        startRecording()
+    end)
 end)
 
-mkBtn("STOP", UDim2.new(0.36,0,0.36,0), Color3.fromRGB(100,40,40), function()
-    stopRequested = true
-    updateStatus("Stop diminta...")
+mkBtn("STOP", 68, 40, Color3.fromRGB(60, 40, 40), function()
+    if S.recording then S.recording = false end
+    if S.replaying then S.stop = true end
 end)
 
-btnLoop = mkBtn("LOOP: OFF", UDim2.new(0.68,0,0.36,0), Color3.fromRGB(60,60,110), function()
-    loopEnabled = not loopEnabled
-    btnLoop.Text = "LOOP: " .. (loopEnabled and "ON" or "OFF")
+btnPlay = mkBtn("PLAY", 112, 38, Color3.fromRGB(35, 35, 42), function()
+    if S.recording or S.replaying then return end
+    if #S.samples < 10 then loadSamples() end
+    if #S.samples < 10 then updateStatus("belum ada rekaman"); return end
+    runReplayLoop()
+end)
+
+btnLoop = mkBtn("LOOP OFF", 154, 46, Color3.fromRGB(45, 45, 70), function()
+    S.loop = not S.loop
+    btnLoop.Text = "LOOP " .. (S.loop and "ON" or "OFF")
+    btnLoop.BackgroundColor3 = S.loop and Color3.fromRGB(50, 80, 190) or Color3.fromRGB(45, 45, 70)
     updateStatus()
 end)
 
-mkBtn("RESET CAPTURE", UDim2.new(0.04,0,0.48,0), Color3.fromRGB(80,70,40), function()
-    captured = {}
-    inside = {}
-    lockedRace = nil
-    lapDone = false
-    state = "WAITING"
-    stopRequested = true
-    updateStatus("Capture di-reset.")
+mkBtn("✕", 204, 22, Color3.fromRGB(70, 35, 35), function()
+    S.recording = false; S.stop = true; gui:Destroy()
 end)
 
-mkBtn("DIAG", UDim2.new(0.36,0,0.48,0), Color3.fromRGB(40,40,100), function()
-    refreshRaces()
-    local lines = {}
-    local veh, seat = getVehicle()
-    local nearest = seat and nearestRace(seat.Position) or nil
-    for _, r in ipairs(races) do
-        local mark = (nearest and nearest.model == r.model) and " <--" or ""
-        table.insert(lines, ("%s | id=%s | cps=%d | laps=%s | reward=%s | phase=%s%s"):format(
-            r.model.Name,
-            tostring(r.model:GetAttribute("id")),
-            #r.cps,
-            tostring(r.model:GetAttribute("numberOfLaps")),
-            tostring(r.model:GetAttribute("reward")),
-            tostring(r.model:GetAttribute("RacePhase")),
-            mark))
-    end
-    statusBox.Text = table.concat(lines, "\n")
-end)
+updateStatus()
+log("ReplayGUI siap (UI transparan).")
 
-mkBtn("TUTUP", UDim2.new(0.68,0,0.48,0), Color3.fromRGB(40,40,40), function()
-    stopRequested = true
-    gui:Destroy()
-end)
-
--- ===== Loop utama =====
 task.spawn(function()
-    refreshRaces()
-    local lastRefresh = tick()
-    while true do
-        task.wait(1 / CONFIG.POLL_HZ)
-        if tick() - lastRefresh > 3 then
-            refreshRaces()
-            lastRefresh = tick()
-        end
-
-        if state ~= "TELEPORTING" then
-            local _, seat = getVehicle()
-            if seat then captureTick(seat) end
-        end
-
-        -- update status ringan
-        if state ~= "TELEPORTING" then updateStatus() end
+    while gui.Parent do
+        task.wait(0.5)
+        if not S.recording and not S.replaying then updateStatus() end
     end
 end)
-
-log("AutoLap siap. Duduk di motor, lalu jalankan 1 lap manual.")
