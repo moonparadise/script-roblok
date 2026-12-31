@@ -1,8 +1,8 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS + AUTO CLOSE
--- FIX: tidak teleport sebelum race selesai (End butuh RacePhase non-Running bertahan 5 detik, pakai race terkunci)
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 3 LAPS
+-- FIX: deteksi selesai hanya dari modal hasil (Prizes + Close), bukan RacePhase
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=35"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=36"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -16,9 +16,6 @@ local function __main()
 
     local genv = (type(getgenv) == "function" and getgenv()) or _G
 
-    ---------------------------------------------------------------
-    -- 0) bersihkan instance dari eksekusi sebelumnya
-    ---------------------------------------------------------------
     for _, n in ipairs({"ReplayGUI","MiniRec","LoadDebugGUI","LoadResultGUI","FetchTestGUI","LineTestGUI","FileCheckGUI"}) do
         local g = pg:FindFirstChild(n)
         if g then g:Destroy() end
@@ -44,9 +41,6 @@ local function __main()
         for _, d in ipairs(root:GetDescendants()) do f(d) end
     end
 
-    ---------------------------------------------------------------
-    -- 1) PERF MAX v2
-    ---------------------------------------------------------------
     pcall(function() settings().RenderSettings.QualityLevel = 1 end)
     pcall(function()
         UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualityLevel.Level01
@@ -218,9 +212,6 @@ local function __main()
         end))
     end)
 
-    ---------------------------------------------------------------
-    -- 1.5) ANTI-AFK
-    ---------------------------------------------------------------
     task.spawn(function()
         local VIM = game:GetService("VirtualInputManager")
         while not CTX.stop do
@@ -237,14 +228,11 @@ local function __main()
         end
     end)
 
-    ---------------------------------------------------------------
-    -- 2) REPLAY LAP
-    ---------------------------------------------------------------
     local SPEED = 1.9
     local AUTO_LAPS_OVERRIDE = 3
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = 3, busy = false, lastPhase = nil, race = nil, endSince = nil }
+    local AUTO = { enabled = false, laps = 3, busy = false, lastTrigger = 0 }
     CTX.state = S
 
     local function getV()
@@ -456,9 +444,6 @@ local function __main()
         return true
     end
 
-    ---------------------------------------------------------------
-    -- 2.5) HELPER tombol UI
-    ---------------------------------------------------------------
     local function isDescendantOf(inst, ancestor)
         local p = inst
         while p do
@@ -542,17 +527,32 @@ local function __main()
         return false
     end
 
-    local function clickCloseIfAny(timeout)
-        local dl = os.clock() + (timeout or 6)
-        while os.clock() < dl and not CTX.stop do
-            for _, bb in ipairs(btns()) do
-                if bb.t == "close" or bb.t == "tutup" then
-                    fire(bb.b)
-                    task.wait(0.5)
-                    return true
+    local function clickCloseNow()
+        for _, bb in ipairs(btns()) do
+            if bb.t == "close" or bb.t == "tutup" then
+                fire(bb.b)
+                task.wait(0.8)
+                return true
+            end
+        end
+        return false
+    end
+
+    local function isResultModalVisible()
+        local hasPrizes = false
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible then
+                if string.find(norm(d.Text), "prize", 1, true) then
+                    hasPrizes = true
+                    break
                 end
             end
-            task.wait(0.2)
+        end
+        if not hasPrizes then return false end
+        for _, bb in ipairs(btns()) do
+            if bb.t == "close" or bb.t == "tutup" then
+                return true
+            end
         end
         return false
     end
@@ -616,19 +616,32 @@ local function __main()
     local function doHostFlow(laps)
         laps = tonumber(laps) or 3
 
-        local okHostRace = clickExact("host race")
-        if not okHostRace then
-            okHostRace = clickContains("host race")
+        local okHostRace = false
+        local dl = os.clock() + 5
+        while os.clock() < dl and not CTX.stop do
+            okHostRace = clickExact("host race")
+            if not okHostRace then okHostRace = clickContains("host race") end
+            if okHostRace then break end
+            task.wait(0.3)
         end
-        task.wait(0.7)
+        if not okHostRace then return false end
+        task.wait(0.5)
 
-        for _, bb in ipairs(btns()) do
-            if matchLapsButton(bb, laps) then
-                fire(bb.b)
-                break
+        local lapClicked = false
+        dl = os.clock() + 5
+        while os.clock() < dl and not CTX.stop do
+            for _, bb in ipairs(btns()) do
+                if matchLapsButton(bb, laps) then
+                    fire(bb.b)
+                    lapClicked = true
+                    break
+                end
             end
+            if lapClicked then break end
+            task.wait(0.3)
         end
-        task.wait(0.35)
+        if not lapClicked then return false end
+        task.wait(0.3)
 
         for _, bb in ipairs(btns()) do
             if bb.t == "circuit" then
@@ -638,10 +651,17 @@ local function __main()
         end
         task.wait(0.25)
 
-        clickExact("host")
+        local hostClicked = false
+        dl = os.clock() + 5
+        while os.clock() < dl and not CTX.stop do
+            hostClicked = clickExact("host")
+            if hostClicked then break end
+            task.wait(0.3)
+        end
+        if not hostClicked then return false end
         task.wait(1.0)
 
-        local dl = os.clock() + 18
+        dl = os.clock() + 18
         while os.clock() < dl and not CTX.stop do
             local myStart = findMyRoomStart()
             if myStart then
@@ -663,9 +683,6 @@ local function __main()
         return table.concat(o, " | ")
     end
 
-    ---------------------------------------------------------------
-    -- 2.6) startPlay
-    ---------------------------------------------------------------
     local function startPlay()
         if S.rec or S.play then return end
         if #S.sm < 10 then loadf() end
@@ -697,9 +714,6 @@ local function __main()
         end)
     end
 
-    ---------------------------------------------------------------
-    -- GUI
-    ---------------------------------------------------------------
     local gui = Instance.new("ScreenGui")
     gui.Name = "ReplayGUI"
     gui.ResetOnSpawn = false
@@ -896,9 +910,6 @@ local function __main()
         stt.Text = diagList()
     end, 60)
 
-    ---------------------------------------------------------------
-    -- 2.7) TELEPORT KE KOTAK HIJAU + SIKLUS HOST RACE 3 LAPS
-    ---------------------------------------------------------------
     local function teleportToStartArea(r)
         if not r then return false end
         local sa = r:FindFirstChild("StartingArea")
@@ -953,17 +964,16 @@ local function __main()
         local dlp = os.clock() + 3
         while S.play and os.clock() < dlp do task.wait(0.05) end
 
+        -- Tutup modal hasil kalau sedang tampil (dipanggil dari deteksi modal)
+        clickCloseNow()
+        task.wait(0.5)
+
         local r = findBestRace()
         if not r then
             stt.Text = "race tidak ditemukan"
             return false
         end
         AUTO.race = r
-        AUTO.endSince = nil
-
-        -- tutup dialog hasil balapan (tombol Close) sebelum teleport
-        clickCloseIfAny(6)
-        task.wait(0.5)
 
         if not teleportToStartArea(r) then
             stt.Text = "gagal teleport"
@@ -988,8 +998,6 @@ local function __main()
         bl.Text = "LOOP ON"
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
         S.stop = false
-        AUTO.lastPhase = "Running"
-        AUTO.endSince = nil
         startPlay()
         return true
     end
@@ -1013,49 +1021,26 @@ local function __main()
         end)
     end
 
-    ---------------------------------------------------------------
-    -- 2.8) AUTO RESTART SAAT RACE SELESAI (FIX: pakai race terkunci
-    --      + RacePhase non-Running harus bertahan 5 detik)
-    ---------------------------------------------------------------
+    -- Monitor: hanya trigger saat modal hasil (Prizes + Close) tampil
     task.spawn(function()
         while not CTX.stop do
             task.wait(0.25)
             if AUTO.enabled and not AUTO.busy and not S.rec then
-                local r = AUTO.race
-                if r and r.Parent then
-                    local ph = r:GetAttribute("RacePhase")
-                    if ph == "Running" then
-                        AUTO.lastPhase = "Running"
-                        AUTO.endSince = nil
-                    elseif AUTO.lastPhase == "Running" then
-                        if not AUTO.endSince then
-                            AUTO.endSince = os.clock()
-                        end
-                        if os.clock() - AUTO.endSince >= 5 then
-                            AUTO.endSince = nil
-                            AUTO.lastPhase = "End"
-                            AUTO.busy = true
-                            S.stop = true
-                            task.wait(1.0)
-                            local dlp = os.clock() + 4
-                            while S.play and os.clock() < dlp do task.wait(0.1) end
-                            task.spawn(function()
-                                local ok, err = pcall(runCycle)
-                                if not ok then
-                                    stt.Text = "ERR: " .. tostring(err)
-                                end
-                                AUTO.busy = false
-                                upd()
-                            end)
-                        end
+                if os.clock() - AUTO.lastTrigger >= 10 then
+                    if isResultModalVisible() then
+                        AUTO.lastTrigger = os.clock()
+                        AUTO.busy = true
+                        S.stop = true
+                        task.spawn(function()
+                            local ok, err = pcall(runCycle)
+                            if not ok then
+                                stt.Text = "ERR: " .. tostring(err)
+                            end
+                            AUTO.busy = false
+                            upd()
+                        end)
                     end
-                else
-                    local nr = findBestRace()
-                    if nr then AUTO.race = nr end
-                    AUTO.endSince = nil
                 end
-            else
-                AUTO.endSince = nil
             end
         end
     end)
