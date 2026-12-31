@@ -174,7 +174,7 @@ local function replayOnce()
         local h = c and c:FindFirstChildOfClass("Humanoid")
         if h then
             if seat.Occupant ~= h then pcall(function() seat:Sit(h) end) end
-            if not h.Sit then pcall(function() h.Sit = true) end end
+            if not h.Sit then pcall(function() h.Sit = true end) end
         end
         pcall(function() seat.Throttle = 0; seat.Steer = 0 end)
     end
