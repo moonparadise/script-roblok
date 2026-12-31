@@ -1,7 +1,7 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 (gabungan, siap loadstring) + ANTI-AFK
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO RESTART + START (20 lap)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=28"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=31"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -147,7 +147,6 @@ local function __main()
             or root:FindFirstChild("StartingArea", true) ~= nil
     end
 
-    -- pass awal: sembunyikan dekor (kecuali model race)
     for _, ch in ipairs(workspace:GetChildren()) do
         pcall(function()
             if (ch:IsA("Folder") or ch:IsA("Model")) and isHideName(ch.Name) then
@@ -180,7 +179,6 @@ local function __main()
         end)
     end
 
-    -- sembunyikan pemain & motor lain (loop berkala)
     task.spawn(function()
         while not CTX.stop do
             task.wait(0.5)
@@ -203,7 +201,6 @@ local function __main()
         end
     end)
 
-    -- tangkap objek baru hasil streaming
     table.insert(CTX.conns, workspace.DescendantAdded:Connect(function(d)
         task.defer(function()
             if CTX.stop then return end
@@ -221,8 +218,7 @@ local function __main()
     end)
 
     ---------------------------------------------------------------
-    -- 1.5) ANTI-AFK (setiap 3 menit kirim input virtual agar tidak
-    --      dianggap idle oleh server / disconnect 20 menit)
+    -- 1.5) ANTI-AFK
     ---------------------------------------------------------------
     task.spawn(function()
         local VIM = game:GetService("VirtualInputManager")
@@ -241,11 +237,13 @@ local function __main()
     end)
 
     ---------------------------------------------------------------
-    -- 2) REPLAY LAP (rekam & putar ulang lintasan)
+    -- 2) REPLAY LAP
     ---------------------------------------------------------------
     local SPEED = 1.9
+    local AUTO_LAPS_OVERRIDE = nil
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
+    local AUTO = { enabled = false, laps = nil, busy = false, lastPhase = nil, race = nil }
     CTX.state = S
 
     local function getV()
@@ -458,6 +456,113 @@ local function __main()
     end
 
     ---------------------------------------------------------------
+    -- 2.5) HELPER tombol UI
+    ---------------------------------------------------------------
+    local function btns()
+        local o = {}
+        for _, d in ipairs(pg:GetDescendants()) do
+            if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+                local vis = true
+                local p = d.Parent
+                while p and p ~= pg do
+                    if p:IsA("GuiObject") and not p.Visible then vis = false; break end
+                    p = p.Parent
+                end
+                if vis then
+                    local t = ""
+                    pcall(function() t = tostring(d.Text or "") end)
+                    table.insert(o, { b = d, t = t:lower(), n = d.Name:lower() })
+                end
+            end
+        end
+        return o
+    end
+
+    local function fire(b)
+        pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Click) end end)
+        pcall(function() if type(firesignal) == "function" then firesignal(b.Activated) end end)
+    end
+
+    local function clickMatch(pats)
+        for _, bb in ipairs(btns()) do
+            for _, p in ipairs(pats) do
+                if string.find(bb.t, p, 1, true) or string.find(bb.n, p, 1, true) then
+                    fire(bb.b)
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    local function autoChoose()
+        clickMatch({"solo", "sendiri", "time trial", "timetrial", "latihan", "practice"})
+        task.wait(0.2)
+        local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 1
+        local done = false
+        for _, bb in ipairs(btns()) do
+            if bb.t == tostring(laps) or bb.t == (tostring(laps) .. " lap") or bb.t == (tostring(laps) .. " laps") then
+                fire(bb.b)
+                done = true
+                break
+            end
+        end
+        if not done then
+            for _, bb in ipairs(btns()) do
+                if bb.t == "+" or string.find(bb.t, "tambah", 1, true) or string.find(bb.t, "plus", 1, true) then
+                    for i = 1, math.max(0, laps - 1) do fire(bb.b); task.wait(0.1) end
+                    done = true
+                    break
+                end
+            end
+        end
+        task.wait(0.2)
+        clickMatch({"mulai", "start", "join", "gabung", "go", "enter"})
+    end
+
+    local function diagList()
+        local o = {}
+        for _, bb in ipairs(btns()) do
+            table.insert(o, (bb.t ~= "" and bb.t or bb.n))
+        end
+        return table.concat(o, " | ")
+    end
+
+    ---------------------------------------------------------------
+    -- 2.6) startPlay
+    ---------------------------------------------------------------
+    local function startPlay()
+        if S.rec or S.play then return end
+        if #S.sm < 10 then loadf() end
+        if #S.sm < 10 then stt.Text = "belum ada rekaman"; return end
+        S.stop = false
+        task.spawn(function()
+            waitRun(30)
+            if S.stop or CTX.stop then return end
+            local v, st, c, h = getV()
+            if not v then stt.Text = "no bike"; return end
+            local restore = nil
+            if S.loop then restore = freeze(v) end
+            repeat
+                local v2, st2, c2, h2 = getV()
+                if v2 and st2 then
+                    if h2 then
+                        pcall(function() h2.PlatformStand = false end)
+                        if st2.Occupant ~= h2 then pcall(function() st2:Sit(h2) end) end
+                    end
+                    local ok = replayOnce(S.loop == true)
+                    if not ok then task.wait(0.2) end
+                else
+                    task.wait(0.2)
+                end
+                if not S.loop or S.stop or CTX.stop then break end
+                task.wait(LOOPD)
+            until S.stop or CTX.stop
+            if restore then restore() end
+        end)
+    end
+
+    ---------------------------------------------------------------
     -- GUI
     ---------------------------------------------------------------
     local gui = Instance.new("ScreenGui")
@@ -467,7 +572,7 @@ local function __main()
     CTX.gui = gui
 
     local fr = Instance.new("Frame", gui)
-    fr.Size = UDim2.new(0, 232, 0, 54)
+    fr.Size = UDim2.new(0, 232, 0, 108)
     fr.Position = UDim2.new(1, -244, 0, 78)
     fr.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
     fr.BackgroundTransparency = 0.35
@@ -493,7 +598,7 @@ local function __main()
 
     local stt = Instance.new("TextLabel", fr)
     stt.Size = UDim2.new(1, -12, 0, 16)
-    stt.Position = UDim2.new(0, 6, 0, 34)
+    stt.Position = UDim2.new(0, 6, 0, 88)
     stt.BackgroundTransparency = 1
     stt.Text = "siap"
     stt.TextColor3 = Color3.fromRGB(0, 255, 150)
@@ -502,10 +607,10 @@ local function __main()
     stt.TextXAlignment = Enum.TextXAlignment.Left
     stt.TextTruncate = Enum.TextTruncate.AtEnd
 
-    local function mk(t, x, w, c, fn)
+    local function mk(t, x, w, c, fn, y)
         local b = Instance.new("TextButton", fr)
         b.Size = UDim2.new(0, w, 0, 26)
-        b.Position = UDim2.new(0, x, 0, 4)
+        b.Position = UDim2.new(0, x, 0, y or 4)
         b.BackgroundColor3 = c
         b.BackgroundTransparency = 0.15
         b.Text = t
@@ -519,9 +624,11 @@ local function __main()
         return b
     end
 
-    local br, bp, bl
+    local br, bp, bl, ba, bd, bst
+    local doStart
 
     local function upd()
+        if S.diagUntil and os.clock() < S.diagUntil then return end
         local _, seat, _, hum = getV()
         local cash = "-"
         local ls = lp:FindFirstChild("leaderstats")
@@ -550,6 +657,14 @@ local function __main()
             bp.BackgroundColor3 = S.play and Color3.fromRGB(40, 160, 90)
                 or Color3.fromRGB(35, 35, 42)
         end
+        if ba then
+            ba.BackgroundColor3 = AUTO.enabled and Color3.fromRGB(50, 120, 80)
+                or Color3.fromRGB(35, 35, 42)
+        end
+        if bst then
+            bst.BackgroundColor3 = AUTO.busy and Color3.fromRGB(160, 130, 30)
+                or Color3.fromRGB(35, 120, 60)
+        end
     end
 
     local dg0, sp0, drag = nil, nil, false
@@ -574,6 +689,11 @@ local function __main()
             )
         end
     end)
+
+    -- START: lebar = gabungan 4 tombol (REC+STOP+PLAY+LOOP: 26..200 = 174)
+    bst = mk("START", 26, 174, Color3.fromRGB(35, 120, 60), function()
+        if doStart then doStart() end
+    end, 4)
 
     br = mk("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
         if S.rec or S.play or S.wait then return end
@@ -603,58 +723,203 @@ local function __main()
                 save()
             end)
         end)
-    end)
+    end, 32)
 
     mk("STOP", 68, 40, Color3.fromRGB(60, 40, 40), function()
         S.wait = false
         if S.rec then S.rec = false end
         if S.play then S.stop = true end
-    end)
+    end, 32)
 
     bp = mk("PLAY", 112, 38, Color3.fromRGB(35, 35, 42), function()
-        if S.rec or S.play then return end
-        if #S.sm < 10 then loadf() end
-        if #S.sm < 10 then stt.Text = "belum ada rekaman"; return end
-        S.stop = false
-        task.spawn(function()
-            waitRun(30)
-            if S.stop or CTX.stop then return end
-            local v, st, c, h = getV()
-            if not v then stt.Text = "no bike"; return end
-            local restore = nil
-            if S.loop then restore = freeze(v) end
-            repeat
-                local v2, st2, c2, h2 = getV()
-                if v2 and st2 then
-                    if h2 then
-                        pcall(function() h2.PlatformStand = false end)
-                        if st2.Occupant ~= h2 then pcall(function() st2:Sit(h2) end) end
-                    end
-                    local ok = replayOnce(S.loop == true)
-                    if not ok then task.wait(0.2) end
-                else
-                    task.wait(0.2)
-                end
-                if not S.loop or S.stop or CTX.stop then break end
-                task.wait(LOOPD)
-            until S.stop or CTX.stop
-            if restore then restore() end
-        end)
-    end)
+        startPlay()
+    end, 32)
 
     bl = mk("LOOP OFF", 154, 46, Color3.fromRGB(45, 45, 70), function()
         S.loop = not S.loop
         bl.Text = "LOOP " .. (S.loop and "ON" or "OFF")
         bl.BackgroundColor3 = S.loop and Color3.fromRGB(50, 80, 190) or Color3.fromRGB(45, 45, 70)
         upd()
-    end)
+    end, 32)
 
     mk("X", 204, 22, Color3.fromRGB(70, 35, 35), function()
         S.rec = false
         S.wait = false
         S.stop = true
+        AUTO.enabled = false
         pcall(RunService.UnbindFromRenderStep, "REP_IN")
         gui:Destroy()
+    end, 32)
+
+    ba = mk("AUTO OFF", 26, 86, Color3.fromRGB(35, 35, 42), function()
+        AUTO.enabled = not AUTO.enabled
+        ba.Text = "AUTO " .. (AUTO.enabled and "ON" or "OFF")
+        upd()
+    end, 60)
+
+    bd = mk("DIAG", 118, 46, Color3.fromRGB(45, 45, 90), function()
+        S.diagUntil = os.clock() + 8
+        stt.Text = diagList()
+    end, 60)
+
+    ---------------------------------------------------------------
+    -- 2.7) START: teleport ke kotak hijau -> pilih 20 lap -> start ->
+    --      PLAY + LOOP -> otomatis ulangi
+    ---------------------------------------------------------------
+    local function teleportToStartArea(r)
+        if not r then return false end
+        local sa = r:FindFirstChild("StartingArea")
+        if not sa then return false end
+        local v2, st2 = getV()
+        if not v2 or not st2 then return false end
+        local target = CFrame.new(sa.Position + Vector3.new(0, 3, 0))
+        pcall(function() v2:PivotTo(target) end)
+        pcall(function()
+            st2.AssemblyLinearVelocity = Vector3.zero
+            st2.AssemblyAngularVelocity = Vector3.zero
+            st2.Throttle = 0
+            st2.Steer = 0
+        end)
+        local cc = lp.Character
+        local hh = cc and cc:FindFirstChildOfClass("Humanoid")
+        if hh then
+            pcall(function() hh.PlatformStand = false end)
+            if st2.Occupant ~= hh then pcall(function() st2:Sit(hh) end) end
+        end
+        return true
+    end
+
+    local function findBestRace()
+        local v = getV()
+        local pos = v and v:GetPivot().Position
+        if not pos then
+            local c = lp.Character
+            local hrp = c and c:FindFirstChild("HumanoidRootPart")
+            pos = hrp and hrp.Position
+        end
+        if not pos then return AUTO.race end
+        local r = nearRace(pos)
+        return r or AUTO.race
+    end
+
+    local function runCycle()
+        local r = findBestRace()
+        if not r then
+            stt.Text = "race tidak ditemukan"
+            return false
+        end
+        AUTO.race = r
+        if not teleportToStartArea(r) then
+            stt.Text = "gagal teleport"
+            return false
+        end
+        task.wait(1.2)
+
+        local tries = 0
+        local running = false
+        while tries < 15 and not CTX.stop do
+            autoChoose()
+            task.wait(1.0)
+            if r:GetAttribute("RacePhase") == "Running" then
+                running = true
+                break
+            end
+            local vv = getV()
+            if vv then
+                local nr = nearRace(vv:GetPivot().Position)
+                if nr and nr:GetAttribute("RacePhase") == "Running" then
+                    running = true
+                    AUTO.race = nr
+                    break
+                end
+            end
+            tries = tries + 1
+        end
+        if not running then
+            stt.Text = "gagal masuk pertandingan"
+            return false
+        end
+
+        while S.play and not CTX.stop do task.wait(0.1) end
+        S.loop = true
+        bl.Text = "LOOP ON"
+        bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
+        S.stop = false
+        AUTO.lastPhase = "Running"
+        startPlay()
+        return true
+    end
+
+    doStart = function()
+        if S.rec or AUTO.busy then return end
+        AUTO_LAPS_OVERRIDE = 20
+        AUTO.laps = 20
+        AUTO.enabled = true
+        ba.Text = "AUTO ON"
+        AUTO.busy = true
+        S.stop = true
+        task.wait(0.3)
+        task.spawn(function()
+            local ok, err = pcall(runCycle)
+            if not ok then
+                stt.Text = "ERR: " .. tostring(err)
+            end
+            AUTO.busy = false
+            upd()
+        end)
+    end
+
+    ---------------------------------------------------------------
+    -- 2.8) AUTO RESTART (dipakai START & AUTO ON)
+    ---------------------------------------------------------------
+    task.spawn(function()
+        while not CTX.stop do
+            task.wait(0.3)
+            if AUTO.enabled and not AUTO.busy and not S.rec then
+                local v = getV()
+                local r = nil
+                if v then r = nearRace(v:GetPivot().Position) end
+                if not r then r = AUTO.race end
+                if r then
+                    AUTO.race = r
+                    local ph = r:GetAttribute("RacePhase")
+                    local laps = r:GetAttribute("numberOfLaps")
+                    if type(laps) == "number" and laps > 0 then
+                        if not AUTO_LAPS_OVERRIDE then AUTO.laps = laps end
+                    end
+                    if ph == "Running" then
+                        AUTO.lastPhase = "Running"
+                    elseif AUTO.lastPhase == "Running" then
+                        AUTO.lastPhase = "End"
+                        AUTO.busy = true
+                        S.stop = true
+                        task.wait(0.8)
+                        teleportToStartArea(r)
+                        task.wait(1.2)
+                        local tries = 0
+                        while tries < 15 and not CTX.stop do
+                            autoChoose()
+                            task.wait(1.0)
+                            if r:GetAttribute("RacePhase") == "Running" then break end
+                            local vv = getV()
+                            if vv then
+                                local nr = nearRace(vv:GetPivot().Position)
+                                if nr and nr:GetAttribute("RacePhase") == "Running" then break end
+                            end
+                            tries = tries + 1
+                        end
+                        while S.play and not CTX.stop do task.wait(0.1) end
+                        S.loop = true
+                        bl.Text = "LOOP ON"
+                        bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
+                        S.stop = false
+                        AUTO.busy = false
+                        AUTO.lastPhase = "Running"
+                        startPlay()
+                    end
+                end
+            end
+        end
     end)
 
     task.spawn(function()
