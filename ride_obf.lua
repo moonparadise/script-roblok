@@ -1,8 +1,7 @@
--- ride_obf.lua — Langkah 22: replay unanchored + delta HRP, stop manual
+-- ride_obf.lua — Langkah 25: perekam + replay (basis Langkah 16) + pengemudi aman
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
-local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 
@@ -11,12 +10,13 @@ for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiag
     local g = pg:FindFirstChild(n); if g then g:Destroy() end
 end
 
-local CONFIG = { SAMPLE_HZ = 30, MAX_SECONDS = 300, LOOP_DELAY = 0.5, SAVE_NAME = "replay_lap.json" }
+local CONFIG = { SAMPLE_HZ = 30, MAX_SECONDS = 240, LOOP_DELAY = 0.5, SAVE_NAME = "replay_lap.json" }
 local S = { recording = false, replaying = false, waitingRec = false, samples = {}, recStart = 0, loop = false, stop = false }
 
 local log = function(m) print("[REPLAY]", m) end
 local updateStatus, startRecording, runReplayLoop
 
+-- ===== deteksi motor =====
 local function getSeatAndVeh()
     local char = lp.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -64,17 +64,57 @@ local function waitRaceRunning(maxWait)
     return false
 end
 
-local function sampleOnce(veh)
+-- ===== sampel =====
+local function sampleOnce(veh, seat, char, hum)
     local pivot = veh:GetPivot()
     local pos = pivot.Position
     local look = pivot.LookVector
-    local up = pivot.UpVector
+    local lv = seat.AssemblyLinearVelocity
+    local av = seat.AssemblyAngularVelocity
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local rx, ry, rz = 0, 2, 0
+    if hrp then
+        local rel = seat.CFrame:ToObjectSpace(hrp.CFrame)
+        rx, ry, rz = rel.Position.X, rel.Position.Y, rel.Position.Z
+    end
     return {
         t = os.clock() - S.recStart,
         px = pos.X, py = pos.Y, pz = pos.Z,
         lx = look.X, ly = look.Y, lz = look.Z,
-        ux = up.X, uy = up.Y, uz = up.Z,
+        vx = lv.X, vy = lv.Y, vz = lv.Z,
+        ax = av.X, ay = av.Y, az = av.Z,
+        thr = seat.Throttle, str = seat.Steer,
+        rx = rx, ry = ry, rz = rz,
     }
+end
+
+local function applySample(veh, seat, char, hum, s)
+    local pos = Vector3.new(s.px, s.py, s.pz)
+    local look = Vector3.new(s.lx, s.ly, s.lz)
+    if look.Magnitude < 1e-4 then look = Vector3.new(0, 0, -1) end
+    local cf = CFrame.lookAt(pos, pos + look)
+
+    local ok = pcall(function() veh:PivotTo(cf) end)
+    if not ok then pcall(function() seat.CFrame = cf end) end
+
+    -- PENTING: HumanoidRootPart.CFrame TIDAK disetel di sini.
+    -- Karakter sudah ter-weld ke kursi (SeatWeld); PivotTo sudah ikut
+    -- menggerakkan karakter. Menyetel HRP.CFrame menggeser seluruh assembly
+    -- sebesar offset tiap sampel -> bergetar dan terlempar dari motor.
+
+    if hum then
+        pcall(function() hum.PlatformStand = false end)
+        if seat.Occupant ~= hum then
+            pcall(function() seat:Sit(hum) end)
+        end
+    end
+
+    pcall(function()
+        seat.AssemblyLinearVelocity = Vector3.new(s.vx, s.vy, s.vz)
+        seat.AssemblyAngularVelocity = Vector3.new(s.ax, s.ay, s.az)
+        seat.Throttle = 0
+        seat.Steer = 0
+    end)
 end
 
 local function saveSamples()
@@ -101,120 +141,33 @@ local function loadSamples()
     return false
 end
 
-local function makeCF(pos, look, up)
-    if look.Magnitude < 1e-4 then return CFrame.new(pos) end
-    if up.Magnitude < 1e-4 then up = Vector3.yAxis end
-    local ok, cf = pcall(function() return CFrame.lookAt(pos, pos + look, up) end)
-    if ok then return cf end
-    return CFrame.new(pos, pos + look)
-end
-
 local function replayOnce()
     local veh, seat, char, hum = getSeatAndVeh()
     if not veh or not seat then return false end
     if #S.samples < 10 then return false end
 
-    S.replaying = true
-
-    if hum then
-        if seat.Occupant ~= hum then pcall(function() seat:Sit(hum) end) end
-        pcall(function() hum.Sit = true; hum.PlatformStand = false end)
-    end
-
-    local samples = S.samples
-    local n = #samples
-    local t0 = os.clock()
-    local idx = 1
-    local done = false
-    local conn
-
-    local function segAt(t)
-        while idx < n and samples[idx + 1].t <= t do idx = idx + 1 end
-        local a = samples[idx]
-        local b = samples[idx + 1] or a
-        local span = b.t - a.t
-        local alpha = span > 0 and (t - a.t) / span or 0
-        if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
-        return a, b, alpha, span
-    end
-
-    local function applyAt(t)
-        local a, b, alpha, span = segAt(t)
-        local pos = Vector3.new(
-            a.px + (b.px - a.px) * alpha,
-            a.py + (b.py - a.py) * alpha,
-            a.pz + (b.pz - a.pz) * alpha)
-        local look = Vector3.new(
-            a.lx + (b.lx - a.lx) * alpha,
-            a.ly + (b.ly - a.ly) * alpha,
-            a.lz + (b.lz - a.lz) * alpha)
-        local up = Vector3.new(
-            (a.ux or 0) + ((b.ux or 0) - (a.ux or 0)) * alpha,
-            (a.uy or 1) + ((b.uy or 1) - (a.uy or 1)) * alpha,
-            (a.uz or 0) + ((b.uz or 0) - (a.uz or 0)) * alpha)
-        local cf = makeCF(pos, look, up)
-
-        local v = Vector3.zero
-        if span > 0 then
-            v = Vector3.new((b.px - a.px) / span, (b.py - a.py) / span, (b.pz - a.pz) / span)
-        end
-
-        local c = lp.Character
-        local hrp = c and c:FindFirstChild("HumanoidRootPart")
-        local h = c and c:FindFirstChildOfClass("Humanoid")
-
-        local before = seat.CFrame
-        pcall(function() veh:PivotTo(cf) end)
-
-        if hrp then
-            local delta = cf * before:Inverse()
-            pcall(function() hrp.CFrame = delta * hrp.CFrame end)
-        end
-
-        pcall(function()
-            seat.AssemblyLinearVelocity = v
-            seat.AssemblyAngularVelocity = Vector3.zero
-            seat.Throttle = 0
-            seat.Steer = 0
-        end)
-
-        if h then
-            if seat.Occupant ~= h then pcall(function() seat:Sit(h) end) end
-            if not h.Sit then pcall(function() h.Sit = true end) end
-        end
-    end
-
-    conn = RunService.RenderStepped:Connect(function()
-        if S.stop then done = true; return end
-        local t = os.clock() - t0
-        if t >= samples[n].t then
-            pcall(function() applyAt(samples[n].t) end)
-            done = true
-            return
-        end
-        pcall(function() applyAt(t) end)
-    end)
-
-    while not done do
-        if S.stop then break end
+    -- pastikan karakter duduk sebelum mulai
+    if hum and seat.Occupant ~= hum then
+        pcall(function() seat:Sit(hum) end)
         task.wait(0.05)
     end
-    if conn then conn:Disconnect() end
 
-    local s2 = getSeatAndVeh()
-    if s2 then
-        pcall(function()
-            s2.AssemblyLinearVelocity = Vector3.zero
-            s2.AssemblyAngularVelocity = Vector3.zero
-            s2.Throttle = 0; s2.Steer = 0
-        end)
+    S.replaying = true
+    local t0 = os.clock()
+    for i, s in ipairs(S.samples) do
+        if S.stop then break end
+        local target = t0 + s.t
+        while os.clock() < target do task.wait() end
+        veh, seat, char, hum = getSeatAndVeh()
+        if not veh or not seat then break end
+        applySample(veh, seat, char, hum, s)
     end
-
+    if seat then pcall(function() seat.Throttle = 0; seat.Steer = 0 end) end
     S.replaying = false
     return true
 end
 
--- ===== UI panel transparan =====
+-- ===== UI panel (sama seperti Langkah 16) =====
 local gui = Instance.new("ScreenGui")
 gui.Name = "ReplayGUI"
 gui.ResetOnSpawn = false
@@ -281,6 +234,7 @@ local function mkBtn(text, x, w, color, fn)
     return b
 end
 
+-- ===== indikator REC =====
 local ind = Instance.new("Frame")
 ind.Name = "RecIndicator"
 ind.AnchorPoint = Vector2.new(0.5, 0)
@@ -339,6 +293,7 @@ vignetteStroke.Transparency = 0.55
 vignetteStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 vignetteStroke.Parent = vignette
 
+-- drag handle
 local dragStart, startPos, dragging = nil, nil, false
 drag.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -350,13 +305,14 @@ drag.InputBegan:Connect(function(input)
         end)
     end
 end)
-UserInputService.InputChanged:Connect(function(input)
+UIS.InputChanged:Connect(function(input)
     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
         local d = input.Position - dragStart
         frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
     end
 end)
 
+-- ===== status & fungsi =====
 local btnRec, btnPlay, btnLoop
 
 updateStatus = function(extra)
@@ -404,8 +360,8 @@ startRecording = function()
             acc = acc + (now - last); last = now
             if acc >= dt then
                 acc = acc - dt
-                local v = getSeatAndVeh()
-                if v then table.insert(S.samples, sampleOnce(v)) end
+                local v, s, c, h = getSeatAndVeh()
+                if v and s then table.insert(S.samples, sampleOnce(v, s, c, h)) end
                 if now - S.recStart > CONFIG.MAX_SECONDS then S.recording = false end
             end
             task.wait(0.01)
@@ -431,6 +387,7 @@ runReplayLoop = function()
     end)
 end
 
+-- ===== tombol =====
 btnRec = mkBtn("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
     if S.recording or S.replaying or S.waitingRec then return end
     task.spawn(function()
@@ -465,6 +422,7 @@ mkBtn("✕", 204, 22, Color3.fromRGB(70, 35, 35), function()
     S.recording = false; S.waitingRec = false; S.stop = true; gui:Destroy()
 end)
 
+-- ===== loop indikator =====
 task.spawn(function()
     while gui.Parent do
         local now = os.clock()
@@ -513,7 +471,7 @@ task.spawn(function()
 end)
 
 updateStatus()
-log("ReplayGUI siap (unanchored + delta HRP, stop manual).")
+log("ReplayGUI siap (UI transparan + indikator REC).")
 
 task.spawn(function()
     while gui.Parent do
