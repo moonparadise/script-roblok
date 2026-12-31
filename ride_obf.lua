@@ -1,7 +1,7 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 (gabungan, siap loadstring)
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 (gabungan, siap loadstring) + ANTI-AFK
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=27"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=28"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -218,6 +218,26 @@ local function __main()
         table.insert(CTX.conns, Lighting.DescendantAdded:Connect(function(d)
             pcall(killFx, d)
         end))
+    end)
+
+    ---------------------------------------------------------------
+    -- 1.5) ANTI-AFK (setiap 3 menit kirim input virtual agar tidak
+    --      dianggap idle oleh server / disconnect 20 menit)
+    ---------------------------------------------------------------
+    task.spawn(function()
+        local VIM = game:GetService("VirtualInputManager")
+        while not CTX.stop do
+            task.wait(180)
+            if CTX.stop then break end
+            pcall(function()
+                VIM:SendKeyEvent(true, Enum.KeyCode.RightShift, false, game)
+                task.wait(0.05)
+                VIM:SendKeyEvent(false, Enum.KeyCode.RightShift, false, game)
+            end)
+            pcall(function()
+                VIM:SendMouseWheelEvent(0, 1)
+            end)
+        end
     end)
 
     ---------------------------------------------------------------
