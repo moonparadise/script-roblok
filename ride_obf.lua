@@ -1,481 +1,653 @@
--- ride_obf.lua — Langkah 25: perekam + replay (basis Langkah 16) + pengemudi aman
-local Players = game:GetService("Players")
-local HttpService = game:GetService("HttpService")
-local UIS = game:GetService("UserInputService")
-local lp = Players.LocalPlayer
-local pg = lp:WaitForChild("PlayerGui")
+--!nonstrict
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 (gabungan, siap loadstring)
+-- Pakai:
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=27"))()
 
-for _, n in ipairs({"TestClipGUI","InventarisGUI","DeltaAttachTest","KontrolDiagGUI",
-    "RekamGUI","TeleportGUI","AutoLapGUI","ReplayGUI"}) do
-    local g = pg:FindFirstChild(n); if g then g:Destroy() end
-end
+local function __main()
+    local Players          = game:GetService("Players")
+    local RunService       = game:GetService("RunService")
+    local UserInputService = game:GetService("UserInputService")
+    local HttpService      = game:GetService("HttpService")
+    local Lighting         = game:GetService("Lighting")
 
-local CONFIG = { SAMPLE_HZ = 30, MAX_SECONDS = 240, LOOP_DELAY = 0.5, SAVE_NAME = "replay_lap.json" }
-local S = { recording = false, replaying = false, waitingRec = false, samples = {}, recStart = 0, loop = false, stop = false }
+    local lp = Players.LocalPlayer
+    local pg = lp:WaitForChild("PlayerGui")
 
-local log = function(m) print("[REPLAY]", m) end
-local updateStatus, startRecording, runReplayLoop
+    local genv = (type(getgenv) == "function" and getgenv()) or _G
 
--- ===== deteksi motor =====
-local function getSeatAndVeh()
-    local char = lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local seat = hum and hum.SeatPart
-    if seat and seat:IsA("VehicleSeat") then
-        local veh = seat:FindFirstAncestorOfClass("Model")
-        if veh then return veh, seat, char, hum end
+    ---------------------------------------------------------------
+    -- 0) bersihkan instance dari eksekusi sebelumnya
+    ---------------------------------------------------------------
+    for _, n in ipairs({"ReplayGUI","MiniRec","LoadDebugGUI","LoadResultGUI","FetchTestGUI","LineTestGUI","FileCheckGUI"}) do
+        local g = pg:FindFirstChild(n)
+        if g then g:Destroy() end
     end
-    local vehicles = workspace:FindFirstChild("Vehicles")
-    local folder = vehicles and vehicles:FindFirstChild(lp.Name)
-    if folder then
-        for _, ch in ipairs(folder:GetChildren()) do
-            if ch:IsA("Model") then
-                local s = ch:FindFirstChildWhichIsA("VehicleSeat", true)
-                if s then return ch, s, char, hum end
-            end
+
+    local prev = genv.BRAInfection
+    if type(prev) == "table" then
+        pcall(function() prev.stop = true end)
+        pcall(function()
+            local ps = prev.state
+            if ps then ps.rec = false; ps.wait = false; ps.stop = true end
+        end)
+        pcall(function() if prev.gui and prev.gui.Parent then prev.gui:Destroy() end end)
+        if type(prev.conns) == "table" then
+            for _, c in ipairs(prev.conns) do pcall(function() c:Disconnect() end) end
         end
     end
-    return nil, nil, char, hum
-end
 
-local function getNearestRace(pos)
-    local best, bd = nil, math.huge
-    for _, d in ipairs(workspace:GetChildren()) do
-        if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
-            local sa = d:FindFirstChild("StartingArea")
-            local anchor = sa and sa.Position or d:GetPivot().Position
-            local dist = (anchor - pos).Magnitude
-            if dist < bd then bd = dist; best = d end
+    local CTX = { stop = false, conns = {}, gui = nil, state = nil }
+    genv.BRAInfection = CTX
+
+    local function each(root, f)
+        for _, d in ipairs(root:GetDescendants()) do f(d) end
+    end
+
+    ---------------------------------------------------------------
+    -- 1) PERF MAX v2
+    ---------------------------------------------------------------
+    pcall(function() settings().RenderSettings.QualityLevel = 1 end)
+    pcall(function()
+        UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualityLevel.Level01
+    end)
+
+    each(Lighting, function(d)
+        if d:IsA("PostEffect") then
+            pcall(function() d.Enabled = false end)
+        elseif d:IsA("Atmosphere") then
+            pcall(function() d.Density = 0; d.Haze = 0 end)
+        elseif d:IsA("Clouds") then
+            pcall(function() d.Cover = 0; d.Density = 0 end)
         end
-    end
-    return best
-end
-
-local function waitRaceRunning(maxWait)
-    local deadline = os.clock() + (maxWait or 30)
-    while os.clock() < deadline do
-        local veh = getSeatAndVeh()
-        if veh then
-            local race = getNearestRace(veh:GetPivot().Position)
-            if race and race:GetAttribute("RacePhase") == "Running" then return true end
-        end
-        task.wait(0.1)
-    end
-    return false
-end
-
--- ===== sampel =====
-local function sampleOnce(veh, seat, char, hum)
-    local pivot = veh:GetPivot()
-    local pos = pivot.Position
-    local look = pivot.LookVector
-    local lv = seat.AssemblyLinearVelocity
-    local av = seat.AssemblyAngularVelocity
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local rx, ry, rz = 0, 2, 0
-    if hrp then
-        local rel = seat.CFrame:ToObjectSpace(hrp.CFrame)
-        rx, ry, rz = rel.Position.X, rel.Position.Y, rel.Position.Z
-    end
-    return {
-        t = os.clock() - S.recStart,
-        px = pos.X, py = pos.Y, pz = pos.Z,
-        lx = look.X, ly = look.Y, lz = look.Z,
-        vx = lv.X, vy = lv.Y, vz = lv.Z,
-        ax = av.X, ay = av.Y, az = av.Z,
-        thr = seat.Throttle, str = seat.Steer,
-        rx = rx, ry = ry, rz = rz,
-    }
-end
-
-local function applySample(veh, seat, char, hum, s)
-    local pos = Vector3.new(s.px, s.py, s.pz)
-    local look = Vector3.new(s.lx, s.ly, s.lz)
-    if look.Magnitude < 1e-4 then look = Vector3.new(0, 0, -1) end
-    local cf = CFrame.lookAt(pos, pos + look)
-
-    local ok = pcall(function() veh:PivotTo(cf) end)
-    if not ok then pcall(function() seat.CFrame = cf end) end
-
-    -- PENTING: HumanoidRootPart.CFrame TIDAK disetel di sini.
-    -- Karakter sudah ter-weld ke kursi (SeatWeld); PivotTo sudah ikut
-    -- menggerakkan karakter. Menyetel HRP.CFrame menggeser seluruh assembly
-    -- sebesar offset tiap sampel -> bergetar dan terlempar dari motor.
-
-    if hum then
-        pcall(function() hum.PlatformStand = false end)
-        if seat.Occupant ~= hum then
-            pcall(function() seat:Sit(hum) end)
-        end
-    end
+    end)
 
     pcall(function()
-        seat.AssemblyLinearVelocity = Vector3.new(s.vx, s.vy, s.vz)
-        seat.AssemblyAngularVelocity = Vector3.new(s.ax, s.ay, s.az)
-        seat.Throttle = 0
-        seat.Steer = 0
+        Lighting.GlobalShadows = false
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
     end)
-end
 
-local function saveSamples()
-    if #S.samples == 0 then return end
-    local data = { hz = CONFIG.SAMPLE_HZ, samples = S.samples }
-    local ok, enc = pcall(function() return HttpService:JSONEncode(data) end)
-    if ok then
-        pcall(function() writefile(CONFIG.SAVE_NAME, enc) end)
-        log("tersimpan " .. CONFIG.SAVE_NAME .. " (" .. #S.samples .. " sampel)")
-    else
-        log("gagal encode JSON: " .. tostring(enc))
-    end
-end
+    local FX = {
+        ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true,
+        Sparkles = true, Explosion = true, Light = true, PointLight = true,
+        SpotLight = true, SurfaceLight = true,
+    }
 
-local function loadSamples()
-    local ok, content = pcall(function() return readfile(CONFIG.SAVE_NAME) end)
-    if not ok or not content then return false end
-    local ok2, data = pcall(function() return HttpService:JSONDecode(content) end)
-    if ok2 and data and data.samples then
-        S.samples = data.samples
-        log("dimuat " .. #S.samples .. " sampel")
-        return true
-    end
-    return false
-end
-
-local function replayOnce()
-    local veh, seat, char, hum = getSeatAndVeh()
-    if not veh or not seat then return false end
-    if #S.samples < 10 then return false end
-
-    -- pastikan karakter duduk sebelum mulai
-    if hum and seat.Occupant ~= hum then
-        pcall(function() seat:Sit(hum) end)
-        task.wait(0.05)
+    local function killFx(d)
+        if FX[d.ClassName] then pcall(function() d.Enabled = false end) end
+        if d:IsA("SurfaceAppearance") then pcall(function() d:Destroy() end) end
     end
 
-    S.replaying = true
-    local t0 = os.clock()
-    for i, s in ipairs(S.samples) do
-        if S.stop then break end
-        local target = t0 + s.t
-        while os.clock() < target do task.wait() end
-        veh, seat, char, hum = getSeatAndVeh()
-        if not veh or not seat then break end
-        applySample(veh, seat, char, hum, s)
+    local HIDE = {"Map", "SpawnDecor_Additions", "XmasEvent", "XmasWinter", "RaceFence"}
+
+    local function isHideName(name)
+        for _, n in ipairs(HIDE) do
+            if name == n then return true end
+        end
+        local low = name:lower()
+        return string.find(low, "trees", 1, true) ~= nil
+            or string.find(low, "decor", 1, true) ~= nil
+            or string.find(low, "fence", 1, true) ~= nil
     end
-    if seat then pcall(function() seat.Throttle = 0; seat.Steer = 0 end) end
-    S.replaying = false
-    return true
-end
 
--- ===== UI panel (sama seperti Langkah 16) =====
-local gui = Instance.new("ScreenGui")
-gui.Name = "ReplayGUI"
-gui.ResetOnSpawn = false
-gui.Parent = pg
+    local function isHideRoot(inst)
+        local a = inst
+        while a and a ~= workspace do
+            if a:IsA("Folder") or a:IsA("Model") then
+                if isHideName(a.Name) then return true end
+            end
+            a = a.Parent
+        end
+        return false
+    end
 
-local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 232, 0, 54)
-frame.Position = UDim2.new(1, -244, 0, 78)
-frame.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
-frame.BackgroundTransparency = 0.35
-frame.Active = false
-frame.Parent = gui
+    local function protected(d)
+        local n = d:GetFullName()
+        if string.find(n, "Checkpoints", 1, true) or string.find(n, "StartingArea", 1, true) then
+            return true
+        end
+        local low = d.Name:lower()
+        local roadName = string.find(low, "road", 1, true)
+            or string.find(low, "track", 1, true)
+            or string.find(low, "jalan", 1, true)
+            or string.find(low, "circuit", 1, true)
+            or string.find(low, "asphalt", 1, true)
+        if roadName and string.find(n, "Race", 1, true) then return true end
+        return false
+    end
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 8)
-corner.Parent = frame
+    local function hidePart(d)
+        if d:IsA("BasePart") then
+            if protected(d) then return end
+            pcall(function()
+                d.Transparency = 1
+                d.CastShadow = false
+                d.CanQuery = false
+                d.Material = Enum.Material.SmoothPlastic
+            end)
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            pcall(function() d.Transparency = 1 end)
+        elseif d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+            pcall(function() d.Enabled = false end)
+        end
+    end
 
-local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(255, 255, 255)
-stroke.Transparency = 0.82
-stroke.Thickness = 1
-stroke.Parent = frame
-
-local drag = Instance.new("TextLabel")
-drag.Size = UDim2.new(0, 16, 0, 26)
-drag.Position = UDim2.new(0, 6, 0, 4)
-drag.BackgroundTransparency = 1
-drag.Text = "≡"
-drag.TextColor3 = Color3.fromRGB(200, 200, 210)
-drag.TextSize = 18
-drag.Font = Enum.Font.GothamBold
-drag.Active = true
-drag.Parent = frame
-
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -12, 0, 16)
-status.Position = UDim2.new(0, 6, 0, 34)
-status.BackgroundTransparency = 1
-status.Text = "siap"
-status.TextColor3 = Color3.fromRGB(0, 255, 150)
-status.TextSize = 10
-status.Font = Enum.Font.Code
-status.TextXAlignment = Enum.TextXAlignment.Left
-status.TextTruncate = Enum.TextTruncate.AtEnd
-status.Active = false
-status.Parent = frame
-
-local function mkBtn(text, x, w, color, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, w, 0, 26)
-    b.Position = UDim2.new(0, x, 0, 4)
-    b.BackgroundColor3 = color
-    b.BackgroundTransparency = 0.15
-    b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 11
-    b.Font = Enum.Font.GothamBold
-    b.AutoButtonColor = false
-    b.Parent = frame
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 6)
-    c.Parent = b
-    b.MouseButton1Click:Connect(fn)
-    return b
-end
-
--- ===== indikator REC =====
-local ind = Instance.new("Frame")
-ind.Name = "RecIndicator"
-ind.AnchorPoint = Vector2.new(0.5, 0)
-ind.Position = UDim2.new(0.5, 0, 0, 10)
-ind.Size = UDim2.new(0, 176, 0, 32)
-ind.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
-ind.BackgroundTransparency = 0.25
-ind.Visible = false
-ind.Active = false
-ind.Parent = gui
-
-local indCorner = Instance.new("UICorner")
-indCorner.CornerRadius = UDim.new(1, 0)
-indCorner.Parent = ind
-
-local indStroke = Instance.new("UIStroke")
-indStroke.Color = Color3.fromRGB(255, 70, 70)
-indStroke.Thickness = 1.5
-indStroke.Transparency = 0.4
-indStroke.Parent = ind
-
-local indDot = Instance.new("Frame")
-indDot.Size = UDim2.new(0, 12, 0, 12)
-indDot.AnchorPoint = Vector2.new(0, 0.5)
-indDot.Position = UDim2.new(0, 14, 0.5, 0)
-indDot.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
-indDot.BorderSizePixel = 0
-indDot.Parent = ind
-local indDotC = Instance.new("UICorner")
-indDotC.CornerRadius = UDim.new(1, 0)
-indDotC.Parent = indDot
-
-local indTxt = Instance.new("TextLabel")
-indTxt.Size = UDim2.new(1, -40, 1, 0)
-indTxt.Position = UDim2.new(0, 34, 0, 0)
-indTxt.BackgroundTransparency = 1
-indTxt.Text = "REC"
-indTxt.TextColor3 = Color3.new(1, 1, 1)
-indTxt.TextSize = 15
-indTxt.Font = Enum.Font.GothamBold
-indTxt.TextXAlignment = Enum.TextXAlignment.Left
-indTxt.Parent = ind
-
-local vignette = Instance.new("Frame")
-vignette.Name = "RecVignette"
-vignette.Size = UDim2.new(1, 0, 1, 0)
-vignette.Position = UDim2.new(0, 0, 0, 0)
-vignette.BackgroundTransparency = 1
-vignette.Active = false
-vignette.Visible = false
-vignette.Parent = gui
-local vignetteStroke = Instance.new("UIStroke")
-vignetteStroke.Color = Color3.fromRGB(255, 60, 60)
-vignetteStroke.Thickness = 3
-vignetteStroke.Transparency = 0.55
-vignetteStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-vignetteStroke.Parent = vignette
-
--- drag handle
-local dragStart, startPos, dragging = nil, nil, false
-drag.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = frame.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+    local function hideTree(root)
+        each(root, function(x)
+            killFx(x)
+            if x:IsA("BasePart") or x:IsA("Decal") or x:IsA("Texture")
+                or x:IsA("BillboardGui") or x:IsA("SurfaceGui") then
+                hidePart(x)
+            end
         end)
     end
-end)
-UIS.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local d = input.Position - dragStart
-        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end
-end)
 
--- ===== status & fungsi =====
-local btnRec, btnPlay, btnLoop
-
-updateStatus = function(extra)
-    local _, seat, _, hum = getSeatAndVeh()
-    local cash = "-"
-    local ls = lp:FindFirstChild("leaderstats")
-    if ls and ls:FindFirstChild("Cash") then cash = tostring(ls.Cash.Value) end
-    local dur = (#S.samples > 0) and S.samples[#S.samples].t or 0
-    local recT = S.recording and (os.clock() - S.recStart) or 0
-    local prefix = ""
-    if S.waitingRec then prefix = "WAIT start "
-    elseif S.recording then prefix = ("REC %.1fs "):format(recT)
-    elseif S.replaying then prefix = "PLAY " end
-    local sit = (seat and hum and seat.Occupant == hum) and "sit" or "lepas"
-    status.Text = ("%s%d sampel %.1fs | %s | Cash %s%s%s"):format(
-        prefix, #S.samples, dur, sit, cash,
-        seat and "" or " | no bike",
-        extra and (" | " .. extra) or "")
-    status.TextColor3 = S.recording and Color3.fromRGB(255, 100, 100)
-        or S.waitingRec and Color3.fromRGB(255, 210, 90)
-        or S.replaying and Color3.fromRGB(100, 210, 255)
-        or Color3.fromRGB(0, 255, 150)
-    if btnRec then
-        btnRec.BackgroundColor3 = S.recording and Color3.fromRGB(210, 45, 45)
-            or S.waitingRec and Color3.fromRGB(160, 130, 30)
-            or Color3.fromRGB(35, 35, 42)
+    local function containsRace(root)
+        return root:FindFirstChild("Checkpoints", true) ~= nil
+            or root:FindFirstChild("StartingArea", true) ~= nil
     end
-    if btnPlay then
-        btnPlay.BackgroundColor3 = S.replaying and Color3.fromRGB(40, 160, 90) or Color3.fromRGB(35, 35, 42)
-    end
-end
 
-startRecording = function()
-    if S.recording or S.replaying then return end
-    local veh, seat = getSeatAndVeh()
-    if not veh or not seat then updateStatus("duduk di motor dulu"); return end
-    S.samples = {}
-    S.recStart = os.clock()
-    S.recording = true
-    task.spawn(function()
-        local acc, last = 0, os.clock()
-        local dt = 1 / CONFIG.SAMPLE_HZ
-        while S.recording do
-            local now = os.clock()
-            acc = acc + (now - last); last = now
-            if acc >= dt then
-                acc = acc - dt
-                local v, s, c, h = getSeatAndVeh()
-                if v and s then table.insert(S.samples, sampleOnce(v, s, c, h)) end
-                if now - S.recStart > CONFIG.MAX_SECONDS then S.recording = false end
+    -- pass awal: sembunyikan dekor (kecuali model race)
+    for _, ch in ipairs(workspace:GetChildren()) do
+        pcall(function()
+            if (ch:IsA("Folder") or ch:IsA("Model")) and isHideName(ch.Name) then
+                if not containsRace(ch) then hideTree(ch) end
             end
-            task.wait(0.01)
+        end)
+    end
+
+    each(workspace, function(d) pcall(killFx, d) end)
+
+    local function hideOtherModel(m)
+        if not m or m == lp.Character then return end
+        each(m, function(x)
+            if x:IsA("BasePart") then
+                pcall(function()
+                    x.Transparency = 1
+                    x.CastShadow = false
+                    x.CanQuery = false
+                    x.CanCollide = false
+                    x.Material = Enum.Material.SmoothPlastic
+                end)
+            end
+            if x:IsA("Decal") or x:IsA("Texture") then
+                pcall(function() x.Transparency = 1 end)
+            end
+            if x:IsA("BillboardGui") or x:IsA("SurfaceGui") then
+                pcall(function() x.Enabled = false end)
+            end
+            killFx(x)
+        end)
+    end
+
+    -- sembunyikan pemain & motor lain (loop berkala)
+    task.spawn(function()
+        while not CTX.stop do
+            task.wait(0.5)
+            if CTX.stop then break end
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl ~= lp and pl.Character then
+                    pcall(hideOtherModel, pl.Character)
+                end
+            end
+            local vf = workspace:FindFirstChild("Vehicles")
+            if vf then
+                for _, f in ipairs(vf:GetChildren()) do
+                    if f.Name ~= lp.Name then
+                        for _, m in ipairs(f:GetChildren()) do
+                            if m:IsA("Model") then pcall(hideOtherModel, m) end
+                        end
+                    end
+                end
+            end
         end
-        saveSamples()
-        updateStatus("rekaman selesai")
     end)
+
+    -- tangkap objek baru hasil streaming
+    table.insert(CTX.conns, workspace.DescendantAdded:Connect(function(d)
+        task.defer(function()
+            if CTX.stop then return end
+            pcall(function()
+                killFx(d)
+                if isHideRoot(d) then hidePart(d) end
+            end)
+        end)
+    end))
+
+    pcall(function()
+        table.insert(CTX.conns, Lighting.DescendantAdded:Connect(function(d)
+            pcall(killFx, d)
+        end))
+    end)
+
+    ---------------------------------------------------------------
+    -- 2) REPLAY LAP (rekam & putar ulang lintasan)
+    ---------------------------------------------------------------
+    local SPEED = 1.3
+    local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
+    local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
+    CTX.state = S
+
+    local function getV()
+        local c = lp.Character
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+        local st = h and h.SeatPart
+        if st and st:IsA("VehicleSeat") then
+            local v = st:FindFirstAncestorOfClass("Model")
+            if v then return v, st, c, h end
+        end
+        local veh = workspace:FindFirstChild("Vehicles")
+        local f = veh and veh:FindFirstChild(lp.Name)
+        if f then
+            for _, ch in ipairs(f:GetChildren()) do
+                if ch:IsA("Model") then
+                    local s = ch:FindFirstChildWhichIsA("VehicleSeat", true)
+                    if s then
+                        if h then
+                            pcall(function() h.PlatformStand = false end)
+                            if s.Occupant ~= h then pcall(function() s:Sit(h) end) end
+                        end
+                        return ch, s, c, h
+                    end
+                end
+            end
+        end
+    end
+
+    local function nearRace(pos)
+        local b, bd = nil, 1e9
+        for _, d in ipairs(workspace:GetChildren()) do
+            if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
+                local sa = d:FindFirstChild("StartingArea")
+                local a = sa and sa.Position or d:GetPivot().Position
+                local dd = (a - pos).Magnitude
+                if dd < bd then bd = dd; b = d end
+            end
+        end
+        return b
+    end
+
+    local function waitRun(mw)
+        local dl = os.clock() + (mw or 30)
+        while os.clock() < dl do
+            local v = getV()
+            if v then
+                local r = nearRace(v:GetPivot().Position)
+                if r and r:GetAttribute("RacePhase") == "Running" then return true end
+            end
+            task.wait(0.1)
+        end
+        return false
+    end
+
+    local function smp(v)
+        local p = v:GetPivot()
+        local q, l, u = p.Position, p.LookVector, p.UpVector
+        return {
+            t = os.clock() - S.t0,
+            px = q.X, py = q.Y, pz = q.Z,
+            lx = l.X, ly = l.Y, lz = l.Z,
+            ux = u.X, uy = u.Y, uz = u.Z,
+        }
+    end
+
+    local function save()
+        if #S.sm == 0 then return end
+        local ok, enc = pcall(function() return HttpService:JSONEncode({ samples = S.sm }) end)
+        if ok then pcall(function() writefile(SAVE, enc) end) end
+    end
+
+    local function loadf()
+        local ok, c = pcall(function() return readfile(SAVE) end)
+        if not ok or not c then return false end
+        local ok2, d = pcall(function() return HttpService:JSONDecode(c) end)
+        if ok2 and d and d.samples then
+            S.sm = d.samples
+            return true
+        end
+        return false
+    end
+
+    local function freeze(veh)
+        local sv = {}
+        local function sp(d, p, v)
+            table.insert(sv, { d, p, d[p] })
+            pcall(function() d[p] = v end)
+        end
+        for _, d in ipairs(veh:GetDescendants()) do
+            if d:IsA("VectorForce") or d:IsA("LinearVelocity") or d:IsA("AngularVelocity")
+                or d:IsA("Torque") or d:IsA("AlignOrientation") or d:IsA("AlignPosition") then
+                sp(d, "Enabled", false)
+            elseif d:IsA("BodyGyro") or d:IsA("BodyAngularVelocity") then
+                sp(d, "MaxTorque", 0)
+            elseif d:IsA("BodyVelocity") or d:IsA("BodyPosition") then
+                sp(d, "MaxForce", 0)
+            elseif d:IsA("BodyForce") or d:IsA("BodyThrust") then
+                sp(d, "Force", Vector3.zero)
+            elseif d:IsA("HingeConstraint") then
+                sp(d, "ActuatorType", Enum.ActuatorType.None)
+            elseif d:IsA("SpringConstraint") then
+                sp(d, "Enabled", false)
+            end
+        end
+        return function()
+            for i = #sv, 1, -1 do
+                local e = sv[i]
+                pcall(function() e[1][e[2]] = e[3] end)
+            end
+        end
+    end
+
+    local function replayOnce(skipFreeze)
+        local v, st, c, h = getV()
+        if not v or not st or #S.sm < 10 then return false end
+        if h then
+            pcall(function() h.PlatformStand = false end)
+            if st.Occupant ~= h then
+                pcall(function() st:Sit(h) end)
+                task.wait(0.05)
+            end
+        end
+        S.play = true
+        local restore = nil
+        if not skipFreeze then restore = freeze(v) end
+
+        local sm = S.sm
+        local n = #sm
+        local t0 = os.clock()
+        local i = 1
+        local done = false
+        local dur = sm[n].t / SPEED
+
+        local function apply(t)
+            local ts = t * SPEED
+            if ts > sm[n].t then ts = sm[n].t end
+            while i < n and sm[i + 1].t <= ts do i = i + 1 end
+            local a = sm[i]
+            local b = sm[i + 1] or a
+            local sp = b.t - a.t
+            local al = sp > 0 and (ts - a.t) / sp or 0
+            if al < 0 then al = 0 elseif al > 1 then al = 1 end
+
+            local pos = Vector3.new(
+                a.px + (b.px - a.px) * al,
+                a.py + (b.py - a.py) * al,
+                a.pz + (b.pz - a.pz) * al
+            )
+            local lk = Vector3.new(
+                a.lx + (b.lx - a.lx) * al,
+                a.ly + (b.ly - a.ly) * al,
+                a.lz + (b.lz - a.lz) * al
+            )
+            local up = Vector3.new(
+                (a.ux or 0) + ((b.ux or 0) - (a.ux or 0)) * al,
+                (a.uy or 1) + ((b.uy or 1) - (a.uy or 1)) * al,
+                (a.uz or 0) + ((b.uz or 0) - (a.uz or 0)) * al
+            )
+            if lk.Magnitude < 1e-4 then lk = Vector3.new(0, 0, -1) end
+
+            local ok, cf = pcall(function() return CFrame.lookAt(pos, pos + lk, up) end)
+            if not ok then cf = CFrame.new(pos) end
+
+            pcall(function() v:PivotTo(cf) end)
+            pcall(function()
+                st.AssemblyLinearVelocity = Vector3.zero
+                st.AssemblyAngularVelocity = Vector3.zero
+                st.Throttle = 0
+                st.Steer = 0
+            end)
+
+            local cc = lp.Character
+            local hh = cc and cc:FindFirstChildOfClass("Humanoid")
+            if hh then
+                if st.Occupant ~= hh then pcall(function() st:Sit(hh) end) end
+                pcall(function() hh.PlatformStand = false end)
+            end
+        end
+
+        pcall(RunService.UnbindFromRenderStep, "REP_IN")
+        RunService:BindToRenderStep("REP_IN", 301, function()
+            if S.stop or CTX.stop then done = true; return end
+            local t = os.clock() - t0
+            if t >= dur then
+                pcall(function() apply(dur) end)
+                done = true
+                return
+            end
+            pcall(function() apply(t) end)
+        end)
+
+        while not done do
+            if S.stop or CTX.stop then break end
+            task.wait(0.05)
+        end
+        pcall(RunService.UnbindFromRenderStep, "REP_IN")
+
+        if restore then restore() end
+        local _, st2 = getV()
+        if st2 then
+            pcall(function()
+                st2.AssemblyLinearVelocity = Vector3.zero
+                st2.AssemblyAngularVelocity = Vector3.zero
+                st2.Throttle = 0
+                st2.Steer = 0
+            end)
+        end
+        S.play = false
+        return true
+    end
+
+    ---------------------------------------------------------------
+    -- GUI
+    ---------------------------------------------------------------
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ReplayGUI"
+    gui.ResetOnSpawn = false
+    gui.Parent = pg
+    CTX.gui = gui
+
+    local fr = Instance.new("Frame", gui)
+    fr.Size = UDim2.new(0, 232, 0, 54)
+    fr.Position = UDim2.new(1, -244, 0, 78)
+    fr.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
+    fr.BackgroundTransparency = 0.35
+    fr.Active = false
+
+    local cr = Instance.new("UICorner", fr)
+    cr.CornerRadius = UDim.new(0, 8)
+
+    local stk = Instance.new("UIStroke", fr)
+    stk.Color = Color3.new(1, 1, 1)
+    stk.Transparency = 0.82
+    stk.Thickness = 1
+
+    local dg = Instance.new("TextLabel", fr)
+    dg.Size = UDim2.new(0, 16, 0, 26)
+    dg.Position = UDim2.new(0, 6, 0, 4)
+    dg.BackgroundTransparency = 1
+    dg.Text = "≡"
+    dg.TextColor3 = Color3.fromRGB(200, 200, 210)
+    dg.TextSize = 18
+    dg.Font = Enum.Font.GothamBold
+    dg.Active = true
+
+    local stt = Instance.new("TextLabel", fr)
+    stt.Size = UDim2.new(1, -12, 0, 16)
+    stt.Position = UDim2.new(0, 6, 0, 34)
+    stt.BackgroundTransparency = 1
+    stt.Text = "siap"
+    stt.TextColor3 = Color3.fromRGB(0, 255, 150)
+    stt.TextSize = 10
+    stt.Font = Enum.Font.Code
+    stt.TextXAlignment = Enum.TextXAlignment.Left
+    stt.TextTruncate = Enum.TextTruncate.AtEnd
+
+    local function mk(t, x, w, c, fn)
+        local b = Instance.new("TextButton", fr)
+        b.Size = UDim2.new(0, w, 0, 26)
+        b.Position = UDim2.new(0, x, 0, 4)
+        b.BackgroundColor3 = c
+        b.BackgroundTransparency = 0.15
+        b.Text = t
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.TextSize = 11
+        b.Font = Enum.Font.GothamBold
+        b.AutoButtonColor = false
+        local cc = Instance.new("UICorner", b)
+        cc.CornerRadius = UDim.new(0, 6)
+        b.MouseButton1Click:Connect(fn)
+        return b
+    end
+
+    local br, bp, bl
+
+    local function upd()
+        local _, seat, _, hum = getV()
+        local cash = "-"
+        local ls = lp:FindFirstChild("leaderstats")
+        if ls and ls:FindFirstChild("Cash") then cash = tostring(ls.Cash.Value) end
+        local dur = (#S.sm > 0) and (S.sm[#S.sm].t / SPEED) or 0
+        local pre = ""
+        if S.wait then
+            pre = "WAIT "
+        elseif S.rec then
+            pre = ("REC %.1fs "):format(os.clock() - S.t0)
+        elseif S.play then
+            pre = ("PLAY x" .. SPEED .. " ")
+        end
+        local sit = (seat and hum and seat.Occupant == hum) and "sit" or "lepas"
+        stt.Text = ("%s%d smp %.1fs | %s | Cash %s"):format(pre, #S.sm, dur, sit, cash)
+        stt.TextColor3 = S.rec and Color3.fromRGB(255, 100, 100)
+            or S.wait and Color3.fromRGB(255, 210, 90)
+            or S.play and Color3.fromRGB(100, 210, 255)
+            or Color3.fromRGB(0, 255, 150)
+        if br then
+            br.BackgroundColor3 = S.rec and Color3.fromRGB(210, 45, 45)
+                or S.wait and Color3.fromRGB(160, 130, 30)
+                or Color3.fromRGB(35, 35, 42)
+        end
+        if bp then
+            bp.BackgroundColor3 = S.play and Color3.fromRGB(40, 160, 90)
+                or Color3.fromRGB(35, 35, 42)
+        end
+    end
+
+    local dg0, sp0, drag = nil, nil, false
+    dg.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1
+            or inp.UserInputType == Enum.UserInputType.Touch then
+            drag = true
+            dg0 = inp.Position
+            sp0 = fr.Position
+            inp.Changed:Connect(function()
+                if inp.UserInputState == Enum.UserInputState.End then drag = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if drag and (inp.UserInputType == Enum.UserInputType.MouseMovement
+            or inp.UserInputType == Enum.UserInputType.Touch) then
+            local d = inp.Position - dg0
+            fr.Position = UDim2.new(
+                sp0.X.Scale, sp0.X.Offset + d.X,
+                sp0.Y.Scale, sp0.Y.Offset + d.Y
+            )
+        end
+    end)
+
+    br = mk("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
+        if S.rec or S.play or S.wait then return end
+        task.spawn(function()
+            S.wait = true
+            waitRun(30)
+            S.wait = false
+            local v, st = getV()
+            if not v or not st then upd(); return end
+            S.sm = {}
+            S.t0 = os.clock()
+            S.rec = true
+            task.spawn(function()
+                local acc, last = 0, os.clock()
+                while S.rec and not CTX.stop do
+                    local now = os.clock()
+                    acc = acc + (now - last)
+                    last = now
+                    if acc >= 1 / HZ then
+                        acc = acc - 1 / HZ
+                        local vv = getV()
+                        if vv then table.insert(S.sm, smp(vv)) end
+                        if now - S.t0 > MAXT then S.rec = false end
+                    end
+                    task.wait(0.01)
+                end
+                save()
+            end)
+        end)
+    end)
+
+    mk("STOP", 68, 40, Color3.fromRGB(60, 40, 40), function()
+        S.wait = false
+        if S.rec then S.rec = false end
+        if S.play then S.stop = true end
+    end)
+
+    bp = mk("PLAY", 112, 38, Color3.fromRGB(35, 35, 42), function()
+        if S.rec or S.play then return end
+        if #S.sm < 10 then loadf() end
+        if #S.sm < 10 then stt.Text = "belum ada rekaman"; return end
+        S.stop = false
+        task.spawn(function()
+            waitRun(30)
+            if S.stop or CTX.stop then return end
+            local v, st, c, h = getV()
+            if not v then stt.Text = "no bike"; return end
+            local restore = nil
+            if S.loop then restore = freeze(v) end
+            repeat
+                local v2, st2, c2, h2 = getV()
+                if v2 and st2 then
+                    if h2 then
+                        pcall(function() h2.PlatformStand = false end)
+                        if st2.Occupant ~= h2 then pcall(function() st2:Sit(h2) end) end
+                    end
+                    local ok = replayOnce(S.loop == true)
+                    if not ok then task.wait(0.2) end
+                else
+                    task.wait(0.2)
+                end
+                if not S.loop or S.stop or CTX.stop then break end
+                task.wait(LOOPD)
+            until S.stop or CTX.stop
+            if restore then restore() end
+        end)
+    end)
+
+    bl = mk("LOOP OFF", 154, 46, Color3.fromRGB(45, 45, 70), function()
+        S.loop = not S.loop
+        bl.Text = "LOOP " .. (S.loop and "ON" or "OFF")
+        bl.BackgroundColor3 = S.loop and Color3.fromRGB(50, 80, 190) or Color3.fromRGB(45, 45, 70)
+        upd()
+    end)
+
+    mk("X", 204, 22, Color3.fromRGB(70, 35, 35), function()
+        S.rec = false
+        S.wait = false
+        S.stop = true
+        pcall(RunService.UnbindFromRenderStep, "REP_IN")
+        gui:Destroy()
+    end)
+
+    task.spawn(function()
+        while not CTX.stop and gui.Parent do
+            task.wait(0.25)
+            upd()
+        end
+    end)
+
+    upd()
 end
 
-runReplayLoop = function()
-    if S.replaying or S.recording then return end
-    S.stop = false
-    task.spawn(function()
-        if not waitRaceRunning(30) then log("race tidak Running; replay apa adanya") end
-        repeat
-            local ok = replayOnce()
-            if not ok then break end
-            if not S.loop or S.stop then break end
-            task.wait(CONFIG.LOOP_DELAY)
-            waitRaceRunning(10)
-        until S.stop
-        log("replay selesai")
-    end)
+local ok, err = pcall(__main)
+if not ok then
+    warn("[ride_obf] " .. tostring(err))
 end
-
--- ===== tombol =====
-btnRec = mkBtn("REC", 26, 38, Color3.fromRGB(35, 35, 42), function()
-    if S.recording or S.replaying or S.waitingRec then return end
-    task.spawn(function()
-        S.waitingRec = true
-        waitRaceRunning(30)
-        S.waitingRec = false
-        startRecording()
-    end)
-end)
-
-mkBtn("STOP", 68, 40, Color3.fromRGB(60, 40, 40), function()
-    S.waitingRec = false
-    if S.recording then S.recording = false end
-    if S.replaying then S.stop = true end
-end)
-
-btnPlay = mkBtn("PLAY", 112, 38, Color3.fromRGB(35, 35, 42), function()
-    if S.recording or S.replaying then return end
-    if #S.samples < 10 then loadSamples() end
-    if #S.samples < 10 then updateStatus("belum ada rekaman"); return end
-    runReplayLoop()
-end)
-
-btnLoop = mkBtn("LOOP OFF", 154, 46, Color3.fromRGB(45, 45, 70), function()
-    S.loop = not S.loop
-    btnLoop.Text = "LOOP " .. (S.loop and "ON" or "OFF")
-    btnLoop.BackgroundColor3 = S.loop and Color3.fromRGB(50, 80, 190) or Color3.fromRGB(45, 45, 70)
-    updateStatus()
-end)
-
-mkBtn("✕", 204, 22, Color3.fromRGB(70, 35, 35), function()
-    S.recording = false; S.waitingRec = false; S.stop = true; gui:Destroy()
-end)
-
--- ===== loop indikator =====
-task.spawn(function()
-    while gui.Parent do
-        local now = os.clock()
-        if S.recording then
-            local t = now - S.recStart
-            local pulse = 0.5 + 0.5 * math.sin(now * 8)
-            ind.Visible = true
-            vignette.Visible = true
-            indDot.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
-            indDot.BackgroundTransparency = 0.05 + 0.55 * pulse
-            indStroke.Color = Color3.fromRGB(255, 70, 70)
-            indStroke.Transparency = 0.35 + 0.45 * pulse
-            vignetteStroke.Color = Color3.fromRGB(255, 60, 60)
-            vignetteStroke.Transparency = 0.45 + 0.35 * pulse
-            indTxt.Text = string.format("REC  %02d:%04.1f", math.floor(t / 60), t % 60)
-            btnRec.Text = string.format("REC %ds", math.floor(t))
-        elseif S.waitingRec then
-            local pulse = 0.5 + 0.5 * math.sin(now * 4)
-            ind.Visible = true
-            vignette.Visible = false
-            indDot.BackgroundColor3 = Color3.fromRGB(255, 210, 90)
-            indDot.BackgroundTransparency = 0.15 + 0.4 * pulse
-            indStroke.Color = Color3.fromRGB(255, 210, 90)
-            indStroke.Transparency = 0.35 + 0.4 * pulse
-            indTxt.Text = "WAIT  menunggu start..."
-            btnRec.Text = "WAIT"
-        elseif S.replaying then
-            local pulse = 0.5 + 0.5 * math.sin(now * 6)
-            ind.Visible = true
-            vignette.Visible = true
-            indDot.BackgroundColor3 = Color3.fromRGB(80, 200, 255)
-            indDot.BackgroundTransparency = 0.1 + 0.5 * pulse
-            indStroke.Color = Color3.fromRGB(80, 200, 255)
-            indStroke.Transparency = 0.4 + 0.4 * pulse
-            vignetteStroke.Color = Color3.fromRGB(80, 200, 255)
-            vignetteStroke.Transparency = 0.5 + 0.3 * pulse
-            indTxt.Text = "REPLAY"
-            btnRec.Text = "REC"
-        else
-            ind.Visible = false
-            vignette.Visible = false
-            btnRec.Text = "REC"
-        end
-        task.wait(0.05)
-    end
-end)
-
-updateStatus()
-log("ReplayGUI siap (UI transparan + indikator REC).")
-
-task.spawn(function()
-    while gui.Parent do
-        task.wait(0.5)
-        if not S.recording and not S.replaying and not S.waitingRec then updateStatus() end
-    end
-end)
