@@ -223,7 +223,7 @@ local function __main()
     ---------------------------------------------------------------
     -- 2) REPLAY LAP (rekam & putar ulang lintasan)
     ---------------------------------------------------------------
-    local SPEED = 1.3
+    local SPEED = 1.9
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
     CTX.state = S
