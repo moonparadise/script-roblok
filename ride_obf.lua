@@ -1,9 +1,9 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v39: reuse room, robust host race (retry + fireHard + open menu),
---          waitRaceIdle, fallback set laps value / fire host remote
+-- FIX v40: perbaiki stt forward-declare (penyebab host race tidak jalan),
+--          reuse room hanya setelah host sukses, DIAG cetak remote/lap value
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=39"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=40"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -37,6 +37,7 @@ local function __main()
 
     local CTX = { stop = false, conns = {}, gui = nil, state = nil }
     genv.BRAInfection = CTX
+    local stt   -- forward-declare: dipakai doHostFlow sebelum label GUI dibuat
 
     local function each(root, f)
         for _, d in ipairs(root:GetDescendants()) do f(d) end
@@ -233,7 +234,7 @@ local function __main()
     local AUTO_LAPS_OVERRIDE = 20
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
-    local AUTO = { enabled = false, laps = 20, busy = false, lastTrigger = 0 }
+    local AUTO = { enabled = false, laps = 20, busy = false, lastTrigger = 0, hostedOnce = false }
     CTX.state = S
 
     local function getV()
@@ -508,7 +509,6 @@ local function __main()
         pcall(function() if type(firesignal) == "function" then firesignal(b.Activated) end end)
     end
 
-    -- upaya terakhir: tembak Down+Up (game yang pakai MouseButton1Down)
     local function fireHard(b)
         fire(b)
         pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Down) end end)
@@ -632,7 +632,6 @@ local function __main()
         return nil
     end
 
-    -- buka menu race kalau panel host tertutup
     local function openRaceMenu()
         local names = {"race", "play", "race now", "play race", "race menu", "open race", "race again"}
         for _, nm in ipairs(names) do
@@ -647,7 +646,6 @@ local function __main()
         return false
     end
 
-    -- tunggu RacePhase tidak Running sebelum host
     local function waitRaceIdle(r, timeout)
         local dl = os.clock() + (timeout or 8)
         while os.clock() < dl and not CTX.stop do
@@ -659,8 +657,10 @@ local function __main()
         return true
     end
 
-    -- reuse room yang sudah ada: kalau ada tombol Start room kita, langsung tekan
+    -- FIX: reuse room HANYA setelah host sukses minimal sekali,
+    -- supaya start pertama selalu lewat doHostFlow seperti v37.
     local function tryReuseRoom()
+        if not AUTO.hostedOnce then return false end
         local myStart = findMyRoomStart()
         if myStart then
             fire(myStart.b)
@@ -670,7 +670,6 @@ local function __main()
         return false
     end
 
-    -- fallback: set IntValue/NumberValue laps kalau game menyimpannya
     local function forceLapsValue(laps)
         local rs = game:GetService("ReplicatedStorage")
         local hit = false
@@ -686,7 +685,6 @@ local function __main()
         return hit
     end
 
-    -- fallback: tembak RemoteEvent/Function host/create room (best-effort)
     local function tryFireHostRemote(laps)
         local rs = game:GetService("ReplicatedStorage")
         local fired = false
@@ -720,21 +718,19 @@ local function __main()
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
-        -- 1) klik Host Race dengan retry + verifikasi panel lap muncul
+        -- 1) klik Host Race (retry + verifikasi panel lap muncul)
         local hostOk = false
-        local function findHostBtn()
-            for _, b in ipairs(btns()) do
-                if b.t == "host race" or string.find(b.t, "host race", 1, true) then
-                    return b
-                end
-            end
-            return nil
-        end
         for attempt = 1, 4 do
             if CTX.stop then break end
-            local hb = findHostBtn()
+            local hb = nil
+            for _, b in ipairs(btns()) do
+                if b.t == "host race" or string.find(b.t, "host race", 1, true) then
+                    hb = b
+                    break
+                end
+            end
             if hb then
-                stt.Text = ("host coba %d/4"):format(attempt)
+                if stt then stt.Text = ("host coba %d/4"):format(attempt) end
                 fire(hb.b)
                 task.wait(0.6)
                 if lapPanelOpen() then hostOk = true; break end
@@ -802,12 +798,30 @@ local function __main()
         return false
     end
 
+    -- DIAG: daftar tombol tampil + kandidat RemoteEvent/Value lap di ReplicatedStorage
     local function diagList()
         local o = {}
         for _, bb in ipairs(btns()) do
             table.insert(o, bb.t)
         end
-        return table.concat(o, " | ")
+        local s = "BTN: " .. table.concat(o, " | ")
+        local rs = game:GetService("ReplicatedStorage")
+        local extra = {}
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                local n = d.Name:lower()
+                if string.find(n, "host", 1, true) or string.find(n, "lap", 1, true)
+                   or string.find(n, "room", 1, true) then
+                    table.insert(extra, d:GetFullName())
+                end
+            elseif d:IsA("IntValue") or d:IsA("NumberValue") then
+                if string.find(d.Name:lower(), "lap", 1, true) then
+                    table.insert(extra, "VAL " .. d:GetFullName() .. "=" .. tostring(d.Value))
+                end
+            end
+        end
+        s = s .. " || REM: " .. table.concat(extra, " | ")
+        return s
     end
 
     local function startPlay()
@@ -872,7 +886,7 @@ local function __main()
     dg.Font = Enum.Font.GothamBold
     dg.Active = true
 
-    local stt = Instance.new("TextLabel", fr)
+    stt = Instance.new("TextLabel", fr)
     stt.Size = UDim2.new(1, -12, 0, 16)
     stt.Position = UDim2.new(0, 6, 0, 88)
     stt.BackgroundTransparency = 1
@@ -1034,7 +1048,9 @@ local function __main()
 
     bd = mk("DIAG", 118, 46, Color3.fromRGB(45, 45, 90), function()
         S.diagUntil = os.clock() + 8
-        stt.Text = diagList()
+        local d = diagList()
+        stt.Text = d
+        pcall(print, "[DIAG] " .. d)
     end, 60)
 
     local function teleportToStartArea(r)
@@ -1111,7 +1127,7 @@ local function __main()
 
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
 
-        -- Coba pakai room yang sudah ada dulu (skip host flow sepenuhnya)
+        -- Reuse room hanya bila sebelumnya sudah host sukses
         local okFlow = tryReuseRoom()
         if not okFlow then
             okFlow = doHostFlow(laps)
@@ -1141,6 +1157,7 @@ local function __main()
             stt.Text = "gagal host/start room"
             return false
         end
+        AUTO.hostedOnce = true
 
         if not waitPhaseRunning(r, 30) then
             stt.Text = "race tidak Running"
