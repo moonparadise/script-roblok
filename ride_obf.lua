@@ -1,9 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v43: single-signal host click + panel diff detection + lap pick (20 / terbesar)
---          + reveal hidden lap panel + reuse room via entri racing + DIAG diperluas
+-- FIX v44: pilih lap 20 dengan scroll ScrollingFrame daftar lap (anti default 1 lap)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=43"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=44"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -690,7 +689,6 @@ local function __main()
         return true
     end
 
-    -- reuse room: tombol Start langsung, atau buka entri room ("racing"/nama player) lalu cari Start
     local function tryReuseRoom()
         if not AUTO.hostedOnce then return false end
         local myStart = findMyRoomStart()
@@ -759,19 +757,59 @@ local function __main()
         return false
     end
 
-    local function lapOptions()
-        local o = {}
+    -- ===================== v44: pemilihan lap + scroll =====================
+
+    local function inRacingUI(inst)
+        local rg = pg:FindFirstChild("RacingUI")
+        if not rg then return false end
+        return isDescendantOf(inst, rg)
+    end
+
+    local function btnLapNum(bb)
+        local t = bb.t
+        local n = tonumber(t)
+        if n then return n end
+        local m = string.match(t, "laps?%s*[:%-]?%s*(%d+)")
+        if m then return tonumber(m) end
+        m = string.match(t, "(%d+)%s*laps?")
+        if m then return tonumber(m) end
+        return nil
+    end
+
+    local function inScrollWithNumbers(inst)
+        local p = inst
+        while p and p ~= pg do
+            if p:IsA("ScrollingFrame") then
+                local cnt = 0
+                for _, ch in ipairs(p:GetDescendants()) do
+                    if ch:IsA("GuiButton") then
+                        local t = norm(ch.Name .. " " .. (ch:IsA("TextButton") and ch.Text or ""))
+                        if tonumber(t) then cnt = cnt + 1 end
+                    end
+                end
+                if cnt >= 2 then return true end
+            end
+            p = p.Parent
+        end
+        return false
+    end
+
+    local function lapCandidates()
+        local out = {}
         for _, bb in ipairs(btns()) do
-            if string.find(bb.t, "lap", 1, true) then
-                local n = tonumber(string.match(bb.t, "(%d+)") or "")
-                table.insert(o, { bb = bb, n = n or 0 })
+            local hasLap = string.find(bb.t, "lap", 1, true) ~= nil
+            local n = btnLapNum(bb)
+            if hasLap then
+                table.insert(out, { bb = bb, n = n or 0 })
+            elseif n and n >= 1 and n <= 500 and (inRacingUI(bb.b) or inScrollWithNumbers(bb.b)) then
+                table.insert(out, { bb = bb, n = n })
             end
         end
-        return o
+        return out
     end
 
     local function pickLapButton(laps)
-        local opts = lapOptions()
+        local opts = lapCandidates()
         for _, o in ipairs(opts) do
             if o.n == laps then return o.bb, o.n end
         end
@@ -782,13 +820,84 @@ local function __main()
         end
         local best, bn = nil, -1
         for _, o in ipairs(opts) do
-            if o.n > bn then bn = o.n; best = o.bb end
+            if o.n > bn and o.n > 0 then bn = o.n; best = o.bb end
         end
         if best then return best, bn end
         return nil, nil
     end
 
-    -- fallback: paksa panel lap tersembunyi di RacingUI muncul
+    local function findLapScrollFrames()
+        local out = {}
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("ScrollingFrame") and not isDescendantOf(d, CTX.gui) then
+                if isShown(d) then
+                    local hasItem = false
+                    for _, ch in ipairs(d:GetDescendants()) do
+                        if ch:IsA("GuiButton") then
+                            local t = norm(ch.Name .. " " .. (ch:IsA("TextButton") and ch.Text or ""))
+                            if string.find(t, "lap", 1, true) or tonumber(t) then
+                                hasItem = true
+                                break
+                            end
+                        end
+                    end
+                    if hasItem then table.insert(out, d) end
+                end
+            end
+        end
+        table.sort(out, function(a, b)
+            local ra = inRacingUI(a) and 0 or 1
+            local rb = inRacingUI(b) and 0 or 1
+            return ra < rb
+        end)
+        return out
+    end
+
+    local function scrollFramesToFindLap(laps, timeout)
+        local lb, chosen = pickLapButton(laps)
+        if lb then return lb, chosen end
+        local dl = os.clock() + (timeout or 6)
+        while os.clock() < dl and not CTX.stop do
+            local frames = findLapScrollFrames()
+            if #frames == 0 then
+                task.wait(0.2)
+            else
+                for _, sf in ipairs(frames) do
+                    local winH = 300
+                    local canvasH = 0
+                    pcall(function()
+                        if sf.AbsoluteSize then winH = sf.AbsoluteSize.Y end
+                    end)
+                    pcall(function()
+                        if sf.AbsoluteCanvasSize then canvasH = sf.AbsoluteCanvasSize.Y end
+                    end)
+                    if canvasH <= 0 then
+                        local cs = sf.CanvasSize
+                        canvasH = (cs and cs.Y and cs.Y.Offset or 0)
+                            + (cs and cs.Y and cs.Y.Scale or 0) * winH
+                    end
+                    if canvasH <= winH then canvasH = winH end
+                    local step = math.max(60, math.floor(winH * 0.5))
+                    local y = 0
+                    while y <= canvasH + step do
+                        pcall(function() sf.CanvasPosition = Vector2.new(0, y) end)
+                        task.wait(0.12)
+                        lb, chosen = pickLapButton(laps)
+                        if lb then return lb, chosen end
+                        y = y + step
+                    end
+                    pcall(function() sf.CanvasPosition = Vector2.new(0, math.max(0, canvasH - winH)) end)
+                    task.wait(0.12)
+                    lb, chosen = pickLapButton(laps)
+                    if lb then return lb, chosen end
+                    pcall(function() sf.CanvasPosition = Vector2.new(0, 0) end)
+                    task.wait(0.08)
+                end
+            end
+        end
+        return nil, nil
+    end
+
     local function revealHiddenLapPanel()
         local rg = pg:FindFirstChild("RacingUI")
         if not rg then return false end
@@ -835,7 +944,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v43"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v44"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -855,7 +964,6 @@ local function __main()
         table.insert(L, ("BTN (%d): %s"):format(#bl, table.concat(bl, " | ")))
         table.insert(L, "")
 
-        -- hidden buttons di RacingUI
         local hidden = {}
         local rg = pg:FindFirstChild("RacingUI")
         if rg then
@@ -874,7 +982,6 @@ local function __main()
         table.insert(L, ("HIDDEN RacingUI (%d): %s"):format(#hidden, table.concat(hidden, " | ")))
         table.insert(L, "")
 
-        -- remote race/lap/host/room di seluruh tempat (RS + workspace + ReplicatedFirst)
         local rem2 = {}
         for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace, game:GetService("ReplicatedFirst")}) do
             for _, d in ipairs(root:GetDescendants()) do
@@ -892,7 +999,6 @@ local function __main()
         table.insert(L, ("REM RACE (%d): %s"):format(#rem2, table.concat(rem2, " | ")))
         table.insert(L, "")
 
-        -- Value lap/phase di RS + workspace + PlayerGui
         local vals2 = {}
         for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace, pg}) do
             for _, d in ipairs(root:GetDescendants()) do
@@ -1028,7 +1134,7 @@ local function __main()
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
-        -- 1) klik Host Race: coba tiap mode signal secara terpisah (hindari toggle buka-tutup)
+        -- 1) klik Host Race: coba tiap mode signal secara terpisah
         local hostOk = false
         local modes = {"click", "act", "downup"}
         for mi, mode in ipairs(modes) do
@@ -1055,7 +1161,6 @@ local function __main()
             task.wait(0.2)
         end
         if not hostOk then
-            -- coba reveal panel tersembunyi sekali
             if revealHiddenLapPanel() then
                 task.wait(0.4)
                 logHost("reveal hidden panel")
@@ -1068,12 +1173,12 @@ local function __main()
         end
         task.wait(0.3)
 
-        -- 2) pilih lap: 20 -> kalau tidak ada, lap terbesar yang tersedia
-        local lapBtn, chosen = pickLapButton(laps)
+        -- 2) pilih lap: 20 -> scroll daftar bila perlu; kalau tidak ada, lap terbesar
+        local lapBtn, chosen = scrollFramesToFindLap(laps, 6)
         if not lapBtn then
             if revealHiddenLapPanel() then
                 task.wait(0.3)
-                lapBtn, chosen = pickLapButton(laps)
+                lapBtn, chosen = scrollFramesToFindLap(laps, 4)
             end
         end
         if lapBtn then
@@ -1449,13 +1554,11 @@ local function __main()
 
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
 
-        -- Reuse room (tombol Start / entri room) bila sebelumnya sudah host sukses
         local okFlow = tryReuseRoom()
         if not okFlow then
             okFlow = doHostFlow(laps)
         end
 
-        -- Fallback: set laps value + tembak remote host (best-effort; di game ini biasanya tidak kena)
         if not okFlow then
             stt.Text = "host gagal, coba remote..."
             forceLapsValue(laps)
