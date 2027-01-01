@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v44: pilih lap 20 dengan scroll ScrollingFrame daftar lap (anti default 1 lap)
+-- FIX v45: pilih lap 20 dari tombol opt_N yang tersembunyi (visible=false) + scroll
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=44"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=45"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -604,16 +604,6 @@ local function __main()
         return false
     end
 
-    local function matchLapsButton(bb, laps)
-        local s = tostring(laps)
-        local t = bb.t
-        local e = s:gsub("(%W)", "%%%1")
-        if string.find(t, e .. "[%s:]*laps?") then return true end
-        if string.find(t, "laps?[%s:]*" .. e) then return true end
-        if t == s or t == (s .. "x") then return true end
-        return false
-    end
-
     local function findMyRoomStart()
         local nameLow = lp.Name:lower()
         local starts = {}
@@ -757,23 +747,12 @@ local function __main()
         return false
     end
 
-    -- ===================== v44: pemilihan lap + scroll =====================
+    -- ===================== v45: pemilihan lap (termasuk tombol tersembunyi opt_N) =====================
 
     local function inRacingUI(inst)
         local rg = pg:FindFirstChild("RacingUI")
         if not rg then return false end
         return isDescendantOf(inst, rg)
-    end
-
-    local function btnLapNum(bb)
-        local t = bb.t
-        local n = tonumber(t)
-        if n then return n end
-        local m = string.match(t, "laps?%s*[:%-]?%s*(%d+)")
-        if m then return tonumber(m) end
-        m = string.match(t, "(%d+)%s*laps?")
-        if m then return tonumber(m) end
-        return nil
     end
 
     local function inScrollWithNumbers(inst)
@@ -783,8 +762,15 @@ local function __main()
                 local cnt = 0
                 for _, ch in ipairs(p:GetDescendants()) do
                     if ch:IsA("GuiButton") then
-                        local t = norm(ch.Name .. " " .. (ch:IsA("TextButton") and ch.Text or ""))
-                        if tonumber(t) then cnt = cnt + 1 end
+                        local nm = norm(ch.Name)
+                        local txt = ""
+                        if ch:IsA("TextButton") then txt = norm(ch.Text) end
+                        if string.match(nm, "^opt_?%d+$")
+                           or string.match(txt, "^%d+%s*laps?$")
+                           or string.match(txt, "^laps?%s*%d+$")
+                           or tonumber(txt) then
+                            cnt = cnt + 1
+                        end
                     end
                 end
                 if cnt >= 2 then return true end
@@ -794,55 +780,95 @@ local function __main()
         return false
     end
 
-    local function lapCandidates()
+    local function buttonTextNorm(inst)
+        local parts = {}
+        if inst:IsA("TextButton") and inst.Text ~= "" then
+            table.insert(parts, inst.Text)
+        end
+        for _, ch in ipairs(inst:GetDescendants()) do
+            if ch:IsA("TextLabel") and ch.Text ~= "" then
+                table.insert(parts, ch.Text)
+            end
+        end
+        return norm(table.concat(parts, " "))
+    end
+
+    local function lapNumberFrom(inst)
+        local nm = norm(inst.Name)
+        local t = buttonTextNorm(inst)
+        local n = nil
+        local m = string.match(nm, "^opt_?(%d+)$") or string.match(nm, "lap_?(%d+)")
+        if m then n = tonumber(m) end
+        if not n and #t <= 30 then
+            local m1 = string.match(t, "^(%d+)%s*laps?$")
+            local m2 = string.match(t, "^laps?%s*(%d+)$")
+            local m3 = string.match(t, "^(%d+)$")
+            n = tonumber(m1 or m2 or m3 or "")
+        end
+        return n, t, nm
+    end
+
+    local function lapButtonsAll()
         local out = {}
-        for _, bb in ipairs(btns()) do
-            local hasLap = string.find(bb.t, "lap", 1, true) ~= nil
-            local n = btnLapNum(bb)
-            if hasLap then
-                table.insert(out, { bb = bb, n = n or 0 })
-            elseif n and n >= 1 and n <= 500 and (inRacingUI(bb.b) or inScrollWithNumbers(bb.b)) then
-                table.insert(out, { bb = bb, n = n })
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("GuiButton") and not isDescendantOf(d, CTX.gui) then
+                local n, t, nm = lapNumberFrom(d)
+                if n and n >= 1 and n <= 500 then
+                    local optName = string.match(nm, "^opt_?%d+$") ~= nil
+                    local hasLapWord = (#t <= 30) and (string.find(t, "lap", 1, true) ~= nil)
+                    local numericOnly = (#t <= 6) and (tonumber(t) ~= nil)
+                    if optName or hasLapWord
+                       or (numericOnly and (inRacingUI(d) or inScrollWithNumbers(d))) then
+                        table.insert(out, { b = d, n = n, t = t, nm = nm })
+                    end
+                end
             end
         end
         return out
     end
 
     local function pickLapButton(laps)
-        local opts = lapCandidates()
+        local opts = lapButtonsAll()
         for _, o in ipairs(opts) do
-            if o.n == laps then return o.bb, o.n end
-        end
-        for _, bb in ipairs(btns()) do
-            if bb.t == tostring(laps) or bb.t == (tostring(laps) .. "x") then
-                return bb, laps
-            end
+            if o.n == laps then return o.b, o.n end
         end
         local best, bn = nil, -1
         for _, o in ipairs(opts) do
-            if o.n > bn and o.n > 0 then bn = o.n; best = o.bb end
+            if o.n > bn then bn = o.n; best = o.b end
         end
         if best then return best, bn end
         return nil, nil
     end
 
+    local function revealGuiChain(inst)
+        local p = inst
+        while p and p ~= pg do
+            if p:IsA("GuiObject") then
+                pcall(function() p.Visible = true end)
+            end
+            p = p.Parent
+        end
+    end
+
     local function findLapScrollFrames()
         local out = {}
         for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("ScrollingFrame") and not isDescendantOf(d, CTX.gui) then
-                if isShown(d) then
-                    local hasItem = false
-                    for _, ch in ipairs(d:GetDescendants()) do
-                        if ch:IsA("GuiButton") then
-                            local t = norm(ch.Name .. " " .. (ch:IsA("TextButton") and ch.Text or ""))
-                            if string.find(t, "lap", 1, true) or tonumber(t) then
-                                hasItem = true
-                                break
-                            end
+            if d:IsA("ScrollingFrame") and not isDescendantOf(d, CTX.gui) and isShown(d) then
+                local hasItem = false
+                for _, ch in ipairs(d:GetDescendants()) do
+                    if ch:IsA("GuiButton") then
+                        local nm = norm(ch.Name)
+                        local t = ""
+                        if ch:IsA("TextButton") then t = norm(ch.Text) end
+                        if string.match(nm, "^opt_?%d+$")
+                           or string.find(t, "lap", 1, true)
+                           or tonumber(t) then
+                            hasItem = true
+                            break
                         end
                     end
-                    if hasItem then table.insert(out, d) end
                 end
+                if hasItem then table.insert(out, d) end
             end
         end
         table.sort(out, function(a, b)
@@ -865,12 +891,8 @@ local function __main()
                 for _, sf in ipairs(frames) do
                     local winH = 300
                     local canvasH = 0
-                    pcall(function()
-                        if sf.AbsoluteSize then winH = sf.AbsoluteSize.Y end
-                    end)
-                    pcall(function()
-                        if sf.AbsoluteCanvasSize then canvasH = sf.AbsoluteCanvasSize.Y end
-                    end)
+                    pcall(function() winH = sf.AbsoluteSize.Y end)
+                    pcall(function() canvasH = sf.AbsoluteCanvasSize.Y end)
                     if canvasH <= 0 then
                         local cs = sf.CanvasSize
                         canvasH = (cs and cs.Y and cs.Y.Offset or 0)
@@ -881,13 +903,13 @@ local function __main()
                     local y = 0
                     while y <= canvasH + step do
                         pcall(function() sf.CanvasPosition = Vector2.new(0, y) end)
-                        task.wait(0.12)
+                        task.wait(0.1)
                         lb, chosen = pickLapButton(laps)
                         if lb then return lb, chosen end
                         y = y + step
                     end
                     pcall(function() sf.CanvasPosition = Vector2.new(0, math.max(0, canvasH - winH)) end)
-                    task.wait(0.12)
+                    task.wait(0.1)
                     lb, chosen = pickLapButton(laps)
                     if lb then return lb, chosen end
                     pcall(function() sf.CanvasPosition = Vector2.new(0, 0) end)
@@ -905,14 +927,11 @@ local function __main()
         local seen = {}
         for _, d in ipairs(rg:GetDescendants()) do
             if d:IsA("GuiButton") then
-                local parts = {}
-                if d:IsA("TextButton") and d.Text ~= "" then table.insert(parts, d.Text) end
-                for _, ch in ipairs(d:GetDescendants()) do
-                    if ch:IsA("TextLabel") and ch.Text ~= "" then table.insert(parts, ch.Text) end
-                end
-                local txt = norm(table.concat(parts, " ") .. " " .. d.Name)
-                if string.find(txt, "lap", 1, true) or txt == "host"
-                   or string.find(txt, "circuit", 1, true) then
+                local raw = buttonTextNorm(d)
+                local nm = norm(d.Name)
+                local isLapOpt = string.match(nm, "^opt_?%d+$") ~= nil
+                    or ((#raw <= 30) and string.find(raw, "lap", 1, true) ~= nil)
+                if isLapOpt or raw == "host" or string.find(raw, "circuit", 1, true) then
                     local node = d.Parent
                     while node and node ~= rg and node ~= pg do
                         if node:IsA("GuiObject") and not node.Visible then
@@ -921,7 +940,6 @@ local function __main()
                                 pcall(function() node.Visible = true end)
                                 revealed = true
                             end
-                            break
                         end
                         node = node.Parent
                     end
@@ -944,7 +962,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v44"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v45"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1173,7 +1191,7 @@ local function __main()
         end
         task.wait(0.3)
 
-        -- 2) pilih lap: 20 -> scroll daftar bila perlu; kalau tidak ada, lap terbesar
+        -- 2) pilih lap: 20 -> termasuk tombol opt_N yang tersembunyi; scroll bila perlu
         local lapBtn, chosen = scrollFramesToFindLap(laps, 6)
         if not lapBtn then
             if revealHiddenLapPanel() then
@@ -1182,9 +1200,35 @@ local function __main()
             end
         end
         if lapBtn then
-            fire(lapBtn.b)
+            if not (lapBtn.Visible and isShown(lapBtn)) then
+                revealGuiChain(lapBtn)
+            end
+            local sf = lapBtn:FindFirstAncestorWhichIsA("ScrollingFrame")
+            if sf then
+                pcall(function()
+                    local targetY = sf.CanvasPosition.Y
+                    local okA, ap = pcall(function() return lapBtn.AbsolutePosition end)
+                    local okB, sp = pcall(function() return sf.AbsolutePosition end)
+                    if okA and okB then
+                        targetY = sf.CanvasPosition.Y + (ap.Y - sp.Y) - 30
+                    else
+                        targetY = 1e6
+                    end
+                    if targetY < 0 then targetY = 0 end
+                    sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, targetY)
+                end)
+                task.wait(0.12)
+                if not (lapBtn.Visible and isShown(lapBtn)) then
+                    revealGuiChain(lapBtn)
+                end
+            end
+            fire(lapBtn)
+            task.wait(0.2)
+            pcall(function() if type(firesignal) == "function" then firesignal(lapBtn.MouseButton1Down) end end)
+            pcall(function() if type(firesignal) == "function" then firesignal(lapBtn.MouseButton1Up) end end)
+            task.wait(0.2)
             if stt then stt.Text = ("lap %s dipilih"):format(tostring(chosen)) end
-            logHost(("lap selected: %s"):format(tostring(chosen)))
+            logHost(("lap selected: %s (visible=%s)"):format(tostring(chosen), tostring(lapBtn.Visible)))
             task.wait(0.3)
         else
             logHost("tidak ada tombol lap — lanjut")
