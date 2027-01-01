@@ -1,6 +1,6 @@
 --!nonstrict
--- redeem_probe.lua — v5: auto-dump upvalues (kapan saja UI Codes terbuka), TRYALL kandidat + dispatcher UUID,
---                    capture balasan OnClientEvent (notifikasi), auto-fire hanya jika remote "confident"
+-- redeem_probe.lua — v6: deep upvalue dump (getupvalues), deep scan 6 level,
+--   semua remote RS masuk kandidat, TRYALL + dispatcher UUID, reply capture, DIAG gaya ride_obf
 -- PENTING: pakai URL RAW, bukan halaman github.com/.../blob/...
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/redeem_probe.lua"))()
 -- Atau paste langsung seluruh kode ini ke executor.
@@ -40,7 +40,7 @@ local function __main()
         s = tostring(s)
         local line = ("%7.1f %s"):format(os.clock() % 10000, s)
         table.insert(EVENTS, line)
-        if #EVENTS > 120 then table.remove(EVENTS, 1) end
+        if #EVENTS > 150 then table.remove(EVENTS, 1) end
         pcall(print, "[RP] " .. s)
     end
 
@@ -48,7 +48,6 @@ local function __main()
     local BTN_KW = { "redeem", "claim", "tukar", "klaim", "submit", "enter", "apply" }
     local REMOTE_KW = { "redeem", "code", "promo", "voucher", "gift", "kode" }
     local FLAG_KW = { "redeem", "redeemed", "claimed", "used", "promo", "voucher", "code", "gift", "kode" }
-    local NOTIF_KW = { "notif", "alert", "announce", "toast", "message", "popup" }
 
     local state = {
         on = false, code = nil, remote = nil, remoteName = "-",
@@ -65,7 +64,7 @@ local function __main()
         upRemotes = {}, upDump = {}, upLogs = 0,
         lastBoxText = nil, lastBoxT = 0, boxHooked = nil,
         warnedConf = false, dumpDone = {}, autoDumps = 0,
-        tryAllBusy = false, notifLogs = {},
+        tryAllBusy = false,
     }
     local setupErrText = ""
 
@@ -117,7 +116,7 @@ local function __main()
             s = string.sub(s, i + 1)
             i = string.find(s, ".", 1, true)
         end
-        if #s > 22 then s = string.sub(s, #s - 21) end
+        if #s > 24 then s = string.sub(s, #s - 23) end
         return s
     end
 
@@ -191,95 +190,117 @@ local function __main()
         return nil
     end
 
+    -- v6: getupvalues (array nilai) dipakai dulu; fallback debug.getupvalue menangani
+    -- executor yang mengembalikan value di slot pertama (b == nil)
     local function getUps(fn)
         local out = {}
         if type(getupvalues) == "function" then
             local ok, ups = pcall(getupvalues, fn)
-            if ok and type(ups) == "table" then
-                for i = 1, math.min(#ups, 60) do out[#out + 1] = ups[i] end
+            if ok and type(ups) == "table" and #ups > 0 then
+                for i = 1, math.min(#ups, 80) do out[#out + 1] = ups[i] end
                 return out
             end
         end
         if debug and debug.getupvalue then
-            for i = 1, 60 do
-                local ok, name, v = pcall(debug.getupvalue, fn, i)
-                if not ok or name == nil then break end
-                out[#out + 1] = v
+            for i = 1, 80 do
+                local ok, a, b = pcall(debug.getupvalue, fn, i)
+                if not ok or a == nil then break end
+                if b == nil then
+                    out[#out + 1] = a
+                else
+                    out[#out + 1] = b
+                end
             end
         end
         return out
     end
 
-    local function summarizeVal(val, depth, lines, prefix)
-        if #lines >= 36 then return end
+    -- v6: summarizeVal rekursif (table/fungsi beberapa level) + metatable
+    local function summarizeVal(val, depth, visited, lines, prefix, budget)
+        if #lines >= budget.max then return end
+        if val == nil then
+            lines[#lines + 1] = prefix .. "nil"
+            return
+        end
         local t = typeof(val)
         if t == "Instance" then
             if isRemote(val) then
                 lines[#lines + 1] = prefix .. "REM:" .. val:GetFullName()
             else
-                lines[#lines + 1] = prefix .. val:GetFullName()
+                lines[#lines + 1] = prefix .. val.ClassName .. ":" .. val:GetFullName()
             end
-        elseif t == "string" then
-            lines[#lines + 1] = prefix .. string.format("%q", val)
-        elseif t == "number" or t == "boolean" then
-            lines[#lines + 1] = prefix .. tostring(val)
-        elseif t == "table" then
-            lines[#lines + 1] = prefix .. "{" .. dumpKeys(val, 12) .. "}"
-            if depth < 1 then
-                local n = 0
-                pcall(function()
-                    for k, v in pairs(val) do
-                        n = n + 1
-                        if n > 6 or #lines >= 36 then break end
-                        local tv = typeof(v)
-                        if tv == "function" then
-                            lines[#lines + 1] = prefix .. " ." .. tostring(k) .. "()"
-                            if debug and debug.getupvalue then
-                                for i = 1, 12 do
-                                    local ok, nm, vv = pcall(debug.getupvalue, v, i)
-                                    if not ok or nm == nil then break end
-                                    summarizeVal(vv, depth + 2, lines, prefix .. "   " .. tostring(nm) .. ":")
-                                    if #lines >= 36 then break end
-                                end
-                            end
-                        end
-                    end
-                end)
-            end
-        elseif t == "function" then
-            lines[#lines + 1] = prefix .. "fn"
-            if depth < 1 and debug and debug.getupvalue then
-                for i = 1, 14 do
-                    local ok, nm, vv = pcall(debug.getupvalue, val, i)
-                    if not ok or nm == nil then break end
-                    summarizeVal(vv, depth + 1, lines, prefix .. " ." .. tostring(nm) .. ":")
-                    if #lines >= 36 then break end
-                end
-            end
-        else
-            lines[#lines + 1] = prefix .. t .. "=" .. tostring(val)
+            return
         end
+        if t == "string" then
+            local s = string.format("%q", val)
+            if #s > 110 then s = string.sub(s, 1, 110) .. "..." end
+            lines[#lines + 1] = prefix .. s
+            return
+        end
+        if t == "number" or t == "boolean" then
+            lines[#lines + 1] = prefix .. tostring(val)
+            return
+        end
+        if t == "table" then
+            if visited[val] then
+                lines[#lines + 1] = prefix .. "{seen}"
+                return
+            end
+            visited[val] = true
+            if depth > 4 then
+                lines[#lines + 1] = prefix .. "{...}"
+                return
+            end
+            local keys = {}
+            local n = 0
+            pcall(function()
+                for k in pairs(val) do
+                    n = n + 1
+                    if n > 24 then break end
+                    keys[#keys + 1] = k
+                end
+            end)
+            lines[#lines + 1] = prefix .. ("table(%d keys)"):format(#keys)
+            for _, k in ipairs(keys) do
+                local ok, v = pcall(function() return val[k] end)
+                if ok then
+                    summarizeVal(v, depth + 1, visited, lines, prefix .. " " .. tostring(k) .. "=", budget)
+                end
+                if #lines >= budget.max then return end
+            end
+            local ok, mt = pcall(function() return getmetatable(val) end)
+            if ok and mt then
+                summarizeVal(mt, depth + 1, visited, lines, prefix .. " __meta=", budget)
+            end
+            return
+        end
+        if t == "function" then
+            if visited[val] then
+                lines[#lines + 1] = prefix .. "fn(seen)"
+                return
+            end
+            visited[val] = true
+            if depth > 3 then
+                lines[#lines + 1] = prefix .. "fn"
+                return
+            end
+            lines[#lines + 1] = prefix .. "fn"
+            for _, v in ipairs(getUps(val)) do
+                summarizeVal(v, depth + 1, visited, lines, prefix .. " .up=", budget)
+                if #lines >= budget.max then break end
+            end
+            return
+        end
+        lines[#lines + 1] = prefix .. t .. "=" .. tostring(val)
     end
 
-    local function dumpUpsOf(fn)
+    local function dumpUpsOf(fn, maxLines)
         local lines = {}
-        if debug and debug.getupvalue then
-            for i = 1, 60 do
-                local ok, name, val = pcall(debug.getupvalue, fn, i)
-                if not ok or name == nil then break end
-                summarizeVal(val, 0, lines, tostring(name) .. ":")
-                if #lines >= 36 then break end
-            end
-            if #lines > 0 then return lines end
-        end
-        if type(getupvalues) == "function" then
-            local ok, ups = pcall(getupvalues, fn)
-            if ok and type(ups) == "table" then
-                for i = 1, math.min(#ups, 40) do
-                    summarizeVal(ups[i], 0, lines, tostring(i) .. ":")
-                    if #lines >= 36 then break end
-                end
-            end
+        local budget = { max = maxLines or 90 }
+        local visited = {}
+        for i, v in ipairs(getUps(fn)) do
+            summarizeVal(v, 0, visited, lines, ("[%d]="):format(i), budget)
+            if #lines >= budget.max then break end
         end
         return lines
     end
@@ -472,7 +493,7 @@ local function __main()
 
     diagText = function()
         local L = {}
-        L[#L + 1] = ("place=%d  %s  redeem v5"):format(game.PlaceId, os.date("%H:%M:%S"))
+        L[#L + 1] = ("place=%d  %s  redeem v6"):format(game.PlaceId, os.date("%H:%M:%S"))
         if setupErrText ~= "" then L[#L + 1] = "SETUP ERR: " .. setupErrText end
         if state.lastErr ~= "" then L[#L + 1] = "LAST ERR: " .. state.lastErr end
         L[#L + 1] = ("cash=%s toggle=%s fires=%d cleared=%d reenabledBtns=%d autoDumps=%d"):format(
@@ -521,7 +542,7 @@ local function __main()
 
         L[#L + 1] = ("CANDS (%d):"):format(#state.cands)
         for i, c in ipairs(state.cands) do
-            if i > 20 then break end
+            if i > 25 then break end
             L[#L + 1] = ("  %d) %d %s [%s]"):format(i, c.score, c.name, c.src)
         end
         L[#L + 1] = ""
@@ -533,7 +554,7 @@ local function __main()
         L[#L + 1] = ("UPREMOTES (%d): %s"):format(#state.upRemotes, table.concat(state.upRemotes, " | "))
         L[#L + 1] = ("UPDUMP (%d lines):"):format(#state.upDump)
         for i, s in ipairs(state.upDump) do
-            if i > 40 then break end
+            if i > 70 then break end
             L[#L + 1] = "  " .. s
         end
         L[#L + 1] = ""
@@ -561,7 +582,7 @@ local function __main()
         end
         L[#L + 1] = ""
         L[#L + 1] = ("EVENTS (%d):"):format(#EVENTS)
-        local startI = math.max(1, #EVENTS - 79)
+        local startI = math.max(1, #EVENTS - 99)
         for i = startI, #EVENTS do
             L[#L + 1] = "  " .. EVENTS[i]
         end
@@ -734,7 +755,7 @@ local function __main()
                 end)
                 done = true
             end)
-            local dl = os.clock() + (waitT or 0.6)
+            local dl = os.clock() + (waitT or 0.5)
             while not done and os.clock() < dl do task.wait(0.03) end
             return done, okf, ret
         end
@@ -832,7 +853,7 @@ local function __main()
             sortCands()
             if sc >= 400 then state.userPick = false end
             refreshTop()
-            if state.scanLogs < 20 then
+            if state.scanLogs < 40 then
                 state.scanLogs = state.scanLogs + 1
                 logEv(("cand +%d %s (%s)"):format(sc, full, src))
             end
@@ -845,6 +866,7 @@ local function __main()
             table.insert(state.upRemotes, s)
         end
 
+        -- v6: deep scan table & function (6 level)
         local function scanVal(v, src, budget, depth, visited, keyName)
             if v == nil then return end
             budget.n = budget.n + 1
@@ -869,17 +891,21 @@ local function __main()
                 end
                 return
             end
-            if t == "table" and depth < 3 then
+            if t == "table" and depth < 6 then
                 if not visited[v] then
                     visited[v] = true
                     local n = 0
                     for k, val in pairs(v) do
                         n = n + 1
-                        if n > 60 then break end
+                        if n > 40 then break end
                         scanVal(val, src, budget, depth + 1, visited, tostring(k))
                     end
+                    local ok, mt = pcall(function() return getmetatable(v) end)
+                    if ok and mt then
+                        scanVal(mt, src, budget, depth + 1, visited, nil)
+                    end
                 end
-            elseif t == "function" and depth < 2 then
+            elseif t == "function" and depth < 6 then
                 if not visited[v] then
                     visited[v] = true
                     for _, val in ipairs(getUps(v)) do
@@ -891,7 +917,7 @@ local function __main()
 
         local function scanButtonUps(btn)
             if type(getconnections) ~= "function" then return end
-            local budget = { n = 0, max = 6000 }
+            local budget = { n = 0, max = 9000 }
             local visited = setmetatable({}, { __mode = "k" })
             for _, sn in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
                 local sig = nil
@@ -912,12 +938,13 @@ local function __main()
             end
         end
 
-        local function dumpFnsOfBtn(btn)
+        local function dumpFnsOfBtn(btn, maxLines)
             local lines = {}
             if type(getconnections) ~= "function" then
                 lines[#lines + 1] = "no getconnections"
                 return lines
             end
+            local budget = maxLines or 90
             for _, sn in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "InputBegan" }) do
                 local sig = nil
                 pcall(function() sig = btn[sn] end)
@@ -927,10 +954,10 @@ local function __main()
                     for _, conn in ipairs(cs) do
                         local fn = connFn(conn)
                         if type(fn) == "function" and not ownFns[fn] then
-                            local ups = dumpUpsOf(fn)
+                            local ups = dumpUpsOf(fn, budget)
                             for _, l in ipairs(ups) do
                                 lines[#lines + 1] = sn .. " " .. l
-                                if #lines >= 36 then return lines end
+                                if #lines >= budget then return lines end
                             end
                         end
                     end
@@ -939,17 +966,18 @@ local function __main()
             return lines
         end
 
-        local function dumpNearby(btn, box)
+        local function dumpNearby(btn, box, maxLines)
             local lines = {}
+            local budget = maxLines or 120
             local function addAll(l)
                 for _, s in ipairs(l) do
                     lines[#lines + 1] = s
-                    if #lines >= 40 then return end
+                    if #lines >= budget then return end
                 end
             end
             if btn then
                 lines[#lines + 1] = "# " .. btn:GetFullName()
-                addAll(dumpFnsOfBtn(btn))
+                addAll(dumpFnsOfBtn(btn, budget))
             end
             if box then
                 local parent = box.Parent
@@ -957,12 +985,12 @@ local function __main()
                 while parent and parent ~= pg and depth < 3 do
                     local cnt = 0
                     for _, d in ipairs(parent:GetDescendants()) do
-                        if d:IsA("GuiButton") and not ownFns[d] then
+                        if d:IsA("GuiButton") then
                             cnt = cnt + 1
-                            if cnt > 4 or #lines >= 30 then break end
+                            if cnt > 4 or #lines >= budget then break end
                             if d ~= btn then
                                 lines[#lines + 1] = "# " .. d:GetFullName()
-                                addAll(dumpFnsOfBtn(d))
+                                addAll(dumpFnsOfBtn(d, budget))
                             end
                         end
                     end
@@ -992,8 +1020,9 @@ local function __main()
                                 if d:IsA("RemoteFunction") and #state.rsRFs < 80 then
                                     state.rsRFs[#state.rsRFs + 1] = d:GetFullName()
                                 end
+                                -- v6: SEMUA remote masuk kandidat (skor dasar 10)
+                                addCandidate(d, "rs")
                                 if kwHit(full, REMOTE_KW) then
-                                    addCandidate(d, "rs", 10)
                                     if #state.rsRemotes < 40 then
                                         state.rsRemotes[#state.rsRemotes + 1] = d:GetFullName()
                                     end
@@ -1060,7 +1089,7 @@ local function __main()
                 state.code = code
                 logEv("code captured: " .. code)
                 task.spawn(function()
-                    local lines = dumpNearby(btn, state.uiBox)
+                    local lines = dumpNearby(btn, state.uiBox, 120)
                     state.upDump = lines
                     for _, l in ipairs(lines) do logEv("UP " .. l) end
                     scanButtonUps(btn)
@@ -1078,7 +1107,7 @@ local function __main()
                 state.dumpDone[btn] = true
                 task.spawn(function()
                     task.wait(0.1)
-                    local lines = dumpNearby(btn, state.uiBox)
+                    local lines = dumpNearby(btn, state.uiBox, 120)
                     state.upDump = lines
                     state.autoDumps = state.autoDumps + 1
                     logEv(("autodump %s lines=%d"):format(btn.Name, #lines))
@@ -1216,8 +1245,8 @@ local function __main()
                     local before = getCash()
                     local repBefore = #state.replies
                     local a = v.args()
-                    local done, okf, ret = tryInvoke(r, 0.6, table.unpack(a, 1, #a))
-                    task.wait(0.2)
+                    local done, okf, ret = tryInvoke(r, 0.5, table.unpack(a, 1, #a))
+                    task.wait(0.15)
                     local after = getCash()
                     local delta = (before ~= nil and after ~= nil) and (after - before) or nil
                     local repNew = #state.replies - repBefore
@@ -1233,7 +1262,7 @@ local function __main()
                         logEv("PROBE HIT " .. v.name .. " dRM=" .. tostring(delta))
                     end
                     if upd then upd() end
-                    task.wait(0.25)
+                    task.wait(0.2)
                 end
                 state.probeBusy = false
                 if upd then upd() end
@@ -1312,10 +1341,17 @@ local function __main()
 
         onDumpUp = function()
             local box, btn = state.uiBox, state.uiBtn
-            if not btn or not btn.Parent or not box or not box.Parent then
+            if not btn or not btn.Parent then
                 local b2, c2 = findRedeemUIPure()
-                if not box or not box.Parent then box = b2; state.uiBox = box; if box then hookBox(box) end end
-                if not btn or not btn.Parent then btn = c2; state.uiBtn = btn end
+                if not box or not box.Parent then
+                    box = b2
+                    state.uiBox = box
+                    if box then hookBox(box) end
+                end
+                if not btn or not btn.Parent then
+                    btn = c2
+                    state.uiBtn = btn
+                end
             end
             if not btn then
                 state.msg = "dump: no redeem btn (buka Shop>Codes)"
@@ -1323,11 +1359,12 @@ local function __main()
                 if upd then upd() end
                 return
             end
-            local lines = dumpNearby(btn, box)
+            local lines = dumpNearby(btn, box, 140)
             state.upDump = lines
             for _, l in ipairs(lines) do logEv("UP " .. l) end
             state.msg = ("updump %d lines"):format(#lines)
             logEv(state.msg)
+            scanButtonUps(btn)
             if upd then upd() end
         end
 
@@ -1349,53 +1386,60 @@ local function __main()
             logEv("tryall start, cands " .. #state.cands)
             if upd then upd() end
             task.spawn(function()
+                local SKIPW = { "admin","staff","announce","freecam","nametag","gauge","ragdoll",
+                    "damper","gasstation","dyno","auction","exhaust","catalog","equip","preview",
+                    "cancel","snowball","avalanche","countdown","intro","xmas","logan","abuse",
+                    "panel","warp","teleport","bikestands","backfire","showown","giver","serial",
+                    "cashmanager","restart","npc","bikeaudio","relay","tyre","blowout","barrier",
+                    "deathwobble","freecamfocus","ridestate","tutorial","customization","notification" }
+                local function skipName(nm)
+                    local low = string.lower(nm)
+                    for _, w in ipairs(SKIPW) do
+                        if string.find(low, w, 1, true) then return true end
+                    end
+                    return false
+                end
                 local tried = 0
+                local function checkHit(r, c, tag, before)
+                    task.wait(0.1)
+                    local after = getCash()
+                    local delta = (before ~= nil and after ~= nil) and (after - before) or nil
+                    if delta and delta > 0 then
+                        state.remote = r
+                        state.remoteName = c.name
+                        state.confident = true
+                        state.userPick = true
+                        state.hitVariant = tag
+                        logEv("TRYALL HIT " .. tag .. " " .. c.name .. " dRM=" .. tostring(delta))
+                        return true
+                    end
+                    return false
+                end
                 for _, c in ipairs(state.cands) do
                     if CTX.stop or tried >= 60 then break end
                     local r = c.remote
-                    if r and r.Parent then
+                    if r and r.Parent and not skipName(c.name) then
                         tried = tried + 1
                         local before = getCash()
-                        local done, okf, ret = tryInvoke(r, 0.55, state.code)
-                        task.wait(0.15)
-                        local after = getCash()
-                        local delta = (before ~= nil and after ~= nil) and (after - before) or nil
+                        local done, okf, ret = tryInvoke(r, 0.32, state.code)
                         local rtxt
                         if ret ~= nil then rtxt = dumpVal(ret)
                         elseif not done then rtxt = "yield"
                         elseif r:IsA("RemoteFunction") then rtxt = "ok"
                         else rtxt = "fired" end
-                        logEv(("tryall %s => dRM=%s %s"):format(short(c.name), tostring(delta), tostring(rtxt)))
-                        if delta and delta > 0 then
-                            state.remote = r
-                            state.remoteName = c.name
-                            state.confident = true
-                            state.userPick = true
-                            state.hitVariant = "TRYALL"
-                            logEv("TRYALL HIT " .. c.name)
-                            break
-                        end
-                        if string.find(c.name, "__FUNCTION", 1, true)
-                            or string.find(c.name, "%-%x%x%x%x%-") then
-                            for _, cmd in ipairs({ "redeem", "RedeemCode", "redeem_code", "Redeem" }) do
+                        logEv(("tryall %s => dRM=%s %s"):format(short(c.name), "-", tostring(rtxt)))
+                        if checkHit(r, c, "TRYALL", before) then break end
+                        local lname = string.lower(c.name)
+                        local isDisp = string.find(lname, "__function", 1, true) ~= nil
+                            or string.find(lname, "%-%x%x%x%x%-") ~= nil
+                        if isDisp then
+                            for _, cmd in ipairs({ "redeem", "RedeemCode", "redeem_code", "Redeem", "redeemCode" }) do
                                 if CTX.stop then break end
                                 local b2 = getCash()
-                                local d2, o2, r2 = tryInvoke(r, 0.55, cmd, state.code)
-                                task.wait(0.15)
-                                local a2 = getCash()
-                                local dl2 = (b2 ~= nil and a2 ~= nil) and (a2 - b2) or nil
+                                local d2, o2, r2 = tryInvoke(r, 0.32, cmd, state.code)
                                 local t2 = r2 ~= nil and dumpVal(r2) or (d2 and "fired" or "yield")
-                                logEv(("tryall %s cmd=%s => dRM=%s %s"):format(
-                                    short(c.name), cmd, tostring(dl2), tostring(t2)))
-                                if dl2 and dl2 > 0 then
-                                    state.remote = r
-                                    state.remoteName = c.name
-                                    state.confident = true
-                                    state.userPick = true
-                                    state.hitVariant = "TRYALL:" .. cmd
-                                    logEv("TRYALL HIT cmd " .. cmd)
-                                    break
-                                end
+                                logEv(("tryall %s cmd=%s => %s"):format(short(c.name), cmd, tostring(t2)))
+                                if checkHit(r, c, "TRYALL:" .. cmd, b2) then break end
                             end
                         end
                         if upd then upd() end
