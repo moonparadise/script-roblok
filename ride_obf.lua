@@ -1,9 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v40: perbaiki stt forward-declare (penyebab host race tidak jalan),
---          reuse room hanya setelah host sukses, DIAG cetak remote/lap value
+-- FIX v41: DIAG tampil overlay layar penuh (auto-fit) dan auto-tutup 5 detik
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=40"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=41"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -17,7 +16,7 @@ local function __main()
 
     local genv = (type(getgenv) == "function" and getgenv()) or _G
 
-    for _, n in ipairs({"ReplayGUI","MiniRec","LoadDebugGUI","LoadResultGUI","FetchTestGUI","LineTestGUI","FileCheckGUI"}) do
+    for _, n in ipairs({"ReplayGUI","DiagGUI","MiniRec","LoadDebugGUI","LoadResultGUI","FetchTestGUI","LineTestGUI","FileCheckGUI"}) do
         local g = pg:FindFirstChild(n)
         if g then g:Destroy() end
     end
@@ -657,8 +656,6 @@ local function __main()
         return true
     end
 
-    -- FIX: reuse room HANYA setelah host sukses minimal sekali,
-    -- supaya start pertama selalu lewat doHostFlow seperti v37.
     local function tryReuseRoom()
         if not AUTO.hostedOnce then return false end
         local myStart = findMyRoomStart()
@@ -1037,6 +1034,8 @@ local function __main()
         S.stop = true
         AUTO.enabled = false
         pcall(RunService.UnbindFromRenderStep, "REP_IN")
+        local dg2 = pg:FindFirstChild("DiagGUI")
+        if dg2 then dg2:Destroy() end
         gui:Destroy()
     end, 32)
 
@@ -1046,11 +1045,52 @@ local function __main()
         upd()
     end, 60)
 
+    -- DIAG: tampil overlay layar penuh, auto-fit, auto-tutup 5 detik
     bd = mk("DIAG", 118, 46, Color3.fromRGB(45, 45, 90), function()
-        S.diagUntil = os.clock() + 8
+        S.diagUntil = os.clock() + 5
         local d = diagList()
-        stt.Text = d
         pcall(print, "[DIAG] " .. d)
+
+        local old = pg:FindFirstChild("DiagGUI")
+        if old then old:Destroy() end
+
+        local osg = Instance.new("ScreenGui")
+        osg.Name = "DiagGUI"
+        osg.ResetOnSpawn = false
+        osg.IgnoreGuiInset = true
+        osg.DisplayOrder = 999
+        osg.Parent = pg
+
+        local ov = Instance.new("Frame", osg)
+        ov.Size = UDim2.new(1, -20, 1, -20)
+        ov.Position = UDim2.new(0, 10, 0, 10)
+        ov.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        ov.BackgroundTransparency = 0.08
+
+        local oc = Instance.new("UICorner", ov)
+        oc.CornerRadius = UDim.new(0, 8)
+
+        local osk = Instance.new("UIStroke", ov)
+        osk.Color = Color3.fromRGB(0, 255, 150)
+        osk.Transparency = 0.4
+        osk.Thickness = 1
+
+        local lbl = Instance.new("TextLabel", ov)
+        lbl.Size = UDim2.new(1, -16, 1, -16)
+        lbl.Position = UDim2.new(0, 8, 0, 8)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = "DIAG (tutup otomatis 5s)\n\n" .. d
+        lbl.TextColor3 = Color3.fromRGB(0, 255, 150)
+        lbl.TextSize = 16
+        lbl.Font = Enum.Font.Code
+        lbl.TextWrapped = true
+        lbl.TextScaled = true
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextYAlignment = Enum.TextYAlignment.Top
+
+        task.delay(5, function()
+            pcall(function() if osg and osg.Parent then osg:Destroy() end end)
+        end)
     end, 60)
 
     local function teleportToStartArea(r)
