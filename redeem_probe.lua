@@ -1,7 +1,6 @@
 --!nonstrict
--- redeem_probe.lua — REPEAT ON/OFF + PROBE + DIAG (gaya ride_obf)
+-- redeem_probe.lua — v4: key-aware upvalue scan + dump return RemoteFunction + NEXT/TRY/DUMPUP + DIAG
 -- PENTING: pakai URL RAW, bukan halaman github.com/.../blob/...
--- Pakai:
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/redeem_probe.lua"))()
 -- Atau paste langsung seluruh kode ini ke executor.
 print("[RP] loading...")
@@ -19,7 +18,6 @@ local function __main()
     end
     local genv = (type(getgenv) == "function" and getgenv()) or _G
 
-    -- cleanup lama
     local old = genv.RedeemProbe
     if type(old) == "table" then
         pcall(function() old.stop = true end)
@@ -36,59 +34,37 @@ local function __main()
     local CTX = { stop = false, conns = {}, gui = nil }
     genv.RedeemProbe = CTX
 
-    -- ===== event log (dipakai DIAG) =====
     local EVENTS = {}
     local function logEv(s)
         s = tostring(s)
         local line = ("%7.1f %s"):format(os.clock() % 10000, s)
         table.insert(EVENTS, line)
-        if #EVENTS > 40 then table.remove(EVENTS, 1) end
+        if #EVENTS > 50 then table.remove(EVENTS, 1) end
         pcall(print, "[RP] " .. s)
     end
 
-    -- ===== state =====
-    local state = {
-        on = false,
-        code = nil,
-        remote = nil,
-        remoteName = "-",
-        fires = 0,
-        msg = "",
-        lastReply = "",
-        lastReplyKind = "-",
-        probeBusy = false,
-        probeLog = {},
-        hitVariant = "-",
-        cands = {},
-        candMap = {},
-        remoteByName = {},
-        rsRemotes = {},
-        replies = {},
-        replyHooked = {},
-        hooked = {},
-        uiBox = nil,
-        uiBtn = nil,
-        origText = nil,
-        rsScanned = false,
-        rsScanning = false,
-        clearedTotal = 0,
-        reenabledTotal = 0,
-        reenabledSeen = {},
-        lastFlagSig = "",
-        lastErr = "",
-        lastScan = 0,
-        lastClear = 0,
-        lastFire = 0,
-        lastUpd = 0,
-        scanLogs = 0,
-    }
-    local setupErrText = ""
-
-    -- ===== helper murni =====
     local UI_KW = { "redeem", "promo", "voucher", "gift", "kode", "code" }
     local BTN_KW = { "redeem", "claim", "tukar", "klaim", "submit", "enter", "apply" }
     local REMOTE_KW = { "redeem", "code", "promo", "voucher", "gift", "kode" }
     local FLAG_KW = { "redeem", "redeemed", "claimed", "used", "promo", "voucher", "code", "gift", "kode" }
+
+    local state = {
+        on = false, code = nil, remote = nil, remoteName = "-",
+        fires = 0, msg = "", lastReply = "", lastReplyKind = "-",
+        lastRet = "", probeBusy = false, probeLog = {},
+        hitVariant = "-", cands = {}, candMap = {}, remoteByName = {},
+        rsRemotes = {}, rsRFs = {}, replies = {}, replyHooked = {},
+        hooked = {}, uiBox = nil, uiBtn = nil, origText = nil,
+        rsScanned = false, rsScanning = false,
+        clearedTotal = 0, reenabledTotal = 0, reenabledSeen = {},
+        lastFlagSig = "", lastErr = "", lastScan = 0, lastClear = 0,
+        lastFire = 0, lastUpd = 0, scanLogs = 0,
+        candIdx = 1, userPick = false, confident = false,
+        upRemotes = {}, upDump = {}, upLogs = 0,
+        lastBoxText = nil, lastBoxT = 0, boxHooked = nil,
+        warnedConf = false,
+    }
+    local setupErrText = ""
 
     local function kwHit(s, list)
         s = string.lower(tostring(s or ""))
@@ -97,10 +73,7 @@ local function __main()
         end
         return false
     end
-
-    local function kwName(s)
-        return kwHit(s, FLAG_KW)
-    end
+    local function kwName(s) return kwHit(s, FLAG_KW) end
 
     local function btnText(b)
         local parts = {}
@@ -137,6 +110,146 @@ local function __main()
         end
         if #s > 22 then s = string.sub(s, #s - 21) end
         return s
+    end
+
+    local function dumpVal(v, depth, seen)
+        depth = depth or 0
+        if depth > 2 then return tostring(v) end
+        local t = typeof(v)
+        if t == "table" then
+            seen = seen or {}
+            if seen[v] then return "{...}" end
+            seen[v] = true
+            local parts = {}
+            local n = 0
+            pcall(function()
+                for k, val in pairs(v) do
+                    n = n + 1
+                    if n > 12 then parts[#parts + 1] = "..."; break end
+                    parts[#parts + 1] = tostring(k) .. "=" .. dumpVal(val, depth + 1, seen)
+                end
+            end)
+            return "{" .. table.concat(parts, ", ") .. "}"
+        elseif t == "Instance" then
+            return v:GetFullName()
+        elseif t == "string" then
+            return string.format("%q", v)
+        else
+            return tostring(v)
+        end
+    end
+
+    local function dumpKeys(tbl, limit)
+        local out = {}
+        local n = 0
+        pcall(function()
+            for k, v in pairs(tbl) do
+                n = n + 1
+                if n > limit then out[#out + 1] = "..."; break end
+                local tv = typeof(v)
+                if tv == "Instance" then
+                    if isRemote(v) then
+                        out[#out + 1] = tostring(k) .. "->REM:" .. v.Name
+                    else
+                        out[#out + 1] = tostring(k) .. "->" .. tv
+                    end
+                elseif tv == "function" then
+                    out[#out + 1] = tostring(k) .. "()"
+                elseif tv == "string" then
+                    out[#out + 1] = tostring(k) .. "=" .. string.format("%q", v)
+                else
+                    out[#out + 1] = tostring(k) .. ":" .. tv
+                end
+            end
+        end)
+        return table.concat(out, ",")
+    end
+
+    local function getConns(sig)
+        if type(getconnections) ~= "function" then return {} end
+        local ok, cs = pcall(getconnections, sig)
+        if ok and type(cs) == "table" then return cs end
+        return {}
+    end
+
+    local function connFn(conn)
+        local fn = nil
+        pcall(function() fn = conn.Function end)
+        if not fn then pcall(function() fn = conn.func end) end
+        if not fn then pcall(function() fn = conn.Callback end) end
+        if not fn then pcall(function() fn = conn[1] end) end
+        if type(fn) == "function" then return fn end
+        return nil
+    end
+
+    local function getUps(fn)
+        local out = {}
+        if type(getupvalues) == "function" then
+            local ok, ups = pcall(getupvalues, fn)
+            if ok and type(ups) == "table" then
+                for i = 1, math.min(#ups, 60) do out[#out + 1] = ups[i] end
+                return out
+            end
+        end
+        if debug and debug.getupvalue then
+            for i = 1, 60 do
+                local ok, name, v = pcall(debug.getupvalue, fn, i)
+                if not ok or name == nil then break end
+                out[#out + 1] = v
+            end
+        end
+        return out
+    end
+
+    local function dumpUpsOf(fn)
+        local out = {}
+        if debug and debug.getupvalue then
+            for i = 1, 60 do
+                local ok, name, val = pcall(debug.getupvalue, fn, i)
+                if not ok or name == nil then break end
+                local t = typeof(val)
+                local vtxt
+                if t == "Instance" then vtxt = val:GetFullName()
+                elseif t == "table" then vtxt = "{" .. dumpKeys(val, 12) .. "}"
+                elseif t == "string" then vtxt = string.format("%q", val)
+                elseif t == "function" then vtxt = "fn"
+                else vtxt = tostring(val) end
+                out[#out + 1] = name .. ":" .. t .. "=" .. vtxt
+            end
+            if #out > 0 then return out end
+        end
+        if type(getupvalues) == "function" then
+            local ok, ups = pcall(getupvalues, fn)
+            if ok and type(ups) == "table" then
+                for i = 1, math.min(#ups, 60) do
+                    local val = ups[i]
+                    local t = typeof(val)
+                    local vtxt
+                    if t == "Instance" then vtxt = val:GetFullName()
+                    elseif t == "table" then vtxt = "{" .. dumpKeys(val, 12) .. "}"
+                    elseif t == "string" then vtxt = string.format("%q", val)
+                    elseif t == "function" then vtxt = "fn"
+                    else vtxt = tostring(val) end
+                    out[#out + 1] = i .. ":" .. t .. "=" .. vtxt
+                end
+            end
+        end
+        return out
+    end
+
+    local function classifyReply(s)
+        local low = string.lower(tostring(s or ""))
+        if string.find(low, "already", 1, true) or string.find(low, "sudah", 1, true)
+            or string.find(low, "used", 1, true) or string.find(low, "terpakai", 1, true)
+            or string.find(low, "claimed", 1, true) or string.find(low, "invalid", 1, true)
+            or string.find(low, "tidak", 1, true) then
+            return "REJECTED"
+        end
+        if string.find(low, "success", 1, true) or string.find(low, "berhasil", 1, true)
+            or string.find(low, "received", 1, true) or string.find(low, "redeemed", 1, true) then
+            return "OK?"
+        end
+        return "OTHER"
     end
 
     local function findRedeemUIPure()
@@ -231,9 +344,8 @@ local function __main()
         return out
     end
 
-    -- ===== DIAG overlay (tampilan sama seperti ride_obf.lua) =====
     local upd, showDiag, diagText
-    local onEnabled, onProbe, onClearNow
+    local onEnabled, onProbe, onClearNow, onNext, onTry, onDumpUp
 
     showDiag = function(text, secs)
         secs = secs or 5
@@ -329,15 +441,18 @@ local function __main()
 
     diagText = function()
         local L = {}
-        L[#L + 1] = ("place=%d  %s  redeem v3"):format(game.PlaceId, os.date("%H:%M:%S"))
+        L[#L + 1] = ("place=%d  %s  redeem v4"):format(game.PlaceId, os.date("%H:%M:%S"))
         if setupErrText ~= "" then L[#L + 1] = "SETUP ERR: " .. setupErrText end
         if state.lastErr ~= "" then L[#L + 1] = "LAST ERR: " .. state.lastErr end
-        L[#L + 1] = ("cash=%s  toggle=%s  fires=%d  cleared=%d  reenabledBtns=%d"):format(
+        L[#L + 1] = ("cash=%s toggle=%s fires=%d cleared=%d reenabledBtns=%d"):format(
             tostring(getCash()), state.on and "ON" or "OFF", state.fires,
             state.clearedTotal, state.reenabledTotal)
-        L[#L + 1] = ("remote=%s  code=%s"):format(tostring(state.remoteName), tostring(state.code or "-"))
+        L[#L + 1] = ("remote=%s code=%s"):format(tostring(state.remoteName), tostring(state.code or "-"))
+        L[#L + 1] = ("candIdx=%d/%d userPick=%s confident=%s"):format(
+            state.candIdx, #state.cands, tostring(state.userPick), tostring(state.confident))
+        L[#L + 1] = ("lastRet=%s"):format(tostring(state.lastRet ~= "" and state.lastRet or "-"))
         L[#L + 1] = ("lastReply[%s]=%s"):format(tostring(state.lastReplyKind), tostring(state.lastReply))
-        L[#L + 1] = ("hitVariant=%s  probeBusy=%s"):format(tostring(state.hitVariant), tostring(state.probeBusy))
+        L[#L + 1] = ("hitVariant=%s probeBusy=%s"):format(tostring(state.hitVariant), tostring(state.probeBusy))
         L[#L + 1] = ""
 
         local box, btn = state.uiBox, state.uiBtn
@@ -375,12 +490,21 @@ local function __main()
 
         L[#L + 1] = ("CANDS (%d):"):format(#state.cands)
         for i, c in ipairs(state.cands) do
-            if i > 10 then break end
+            if i > 15 then break end
             L[#L + 1] = ("  %d) %d %s [%s]"):format(i, c.score, c.name, c.src)
         end
         L[#L + 1] = ""
 
         L[#L + 1] = ("RS REMOTES (%d): %s"):format(#state.rsRemotes, table.concat(state.rsRemotes, " | "))
+        L[#L + 1] = ("RS RFs (%d): %s"):format(#state.rsRFs, table.concat(state.rsRFs, " | "))
+        L[#L + 1] = ""
+
+        L[#L + 1] = ("UPREMOTES (%d): %s"):format(#state.upRemotes, table.concat(state.upRemotes, " | "))
+        L[#L + 1] = "UPDUMP:"
+        for i, s in ipairs(state.upDump) do
+            if i > 8 then break end
+            L[#L + 1] = "  " .. s
+        end
         L[#L + 1] = ""
 
         L[#L + 1] = ("CAPS: getconnections=%s getupvalues=%s firesignal=%s setclipboard=%s"):format(
@@ -406,14 +530,14 @@ local function __main()
         end
         L[#L + 1] = ""
         L[#L + 1] = ("EVENTS (%d):"):format(#EVENTS)
-        local startI = math.max(1, #EVENTS - 24)
+        local startI = math.max(1, #EVENTS - 28)
         for i = startI, #EVENTS do
             L[#L + 1] = "  " .. EVENTS[i]
         end
         return table.concat(L, "\n")
     end
 
-    -- ===== GUI panel (dibuat paling awal) =====
+    -- ===== GUI panel =====
     local gui = Instance.new("ScreenGui")
     gui.Name = "RedeemProbeGUI"
     gui.ResetOnSpawn = false
@@ -422,7 +546,7 @@ local function __main()
     CTX.gui = gui
 
     local fr = Instance.new("Frame", gui)
-    fr.Size = UDim2.new(0, 236, 0, 140)
+    fr.Size = UDim2.new(0, 236, 0, 172)
     fr.Position = UDim2.new(1, -248, 0, 314)
     fr.BackgroundColor3 = Color3.fromRGB(60, 15, 15)
     fr.BackgroundTransparency = 0.25
@@ -464,6 +588,7 @@ local function __main()
     local toggle = mkBtn("REDEEM OFF", 24, 4, 104, Color3.fromRGB(170, 45, 45), function()
         state.on = not state.on
         state.lastFire = 0
+        state.warnedConf = false
         state.msg = state.on and "on" or "off"
         logEv("toggle " .. (state.on and "ON" or "OFF"))
         if state.on and onEnabled then pcall(onEnabled) end
@@ -474,19 +599,31 @@ local function __main()
         if onProbe then pcall(onProbe) end
     end)
 
-    local diagBtn = mkBtn("DIAG", 24, 34, 100, Color3.fromRGB(45, 45, 90), function()
+    local diagBtn = mkBtn("DIAG", 24, 34, 54, Color3.fromRGB(45, 45, 90), function()
         if showDiag and diagText then
             pcall(function() showDiag(diagText(), 5) end)
         end
     end)
 
-    local clearBtn = mkBtn("CLEAR", 128, 34, 102, Color3.fromRGB(45, 85, 55), function()
+    local clearBtn = mkBtn("CLEAR", 82, 34, 50, Color3.fromRGB(45, 85, 55), function()
         if onClearNow then pcall(onClearNow) end
     end)
 
+    local nextBtn = mkBtn("NEXT", 136, 34, 46, Color3.fromRGB(70, 60, 35), function()
+        if onNext then pcall(onNext) end
+    end)
+
+    local tryBtn = mkBtn("TRY", 186, 34, 42, Color3.fromRGB(45, 65, 110), function()
+        if onTry then pcall(onTry) end
+    end)
+
+    local dumpBtn = mkBtn("DUMPUP", 24, 62, 100, Color3.fromRGB(60, 45, 90), function()
+        if onDumpUp then pcall(onDumpUp) end
+    end)
+
     local stt = Instance.new("TextLabel", fr)
-    stt.Size = UDim2.new(1, -12, 0, 72)
-    stt.Position = UDim2.new(0, 6, 0, 64)
+    stt.Size = UDim2.new(1, -12, 0, 74)
+    stt.Position = UDim2.new(0, 6, 0, 94)
     stt.BackgroundTransparency = 1
     stt.Text = "siap"
     stt.TextColor3 = Color3.fromRGB(255, 150, 150)
@@ -496,7 +633,6 @@ local function __main()
     stt.TextYAlignment = Enum.TextYAlignment.Top
     stt.TextWrapped = true
 
-    -- drag
     local dg0, sp0, drag = nil, nil, false
     dgh.InputBegan:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1
@@ -528,20 +664,22 @@ local function __main()
         fr.BackgroundColor3 = state.on and Color3.fromRGB(10, 45, 25) or Color3.fromRGB(60, 15, 15)
         stt.TextColor3 = state.on and Color3.fromRGB(120, 255, 170) or Color3.fromRGB(255, 150, 150)
         local cs = getCash()
-        local uiOk = (state.uiBtn and state.uiBtn.Parent) and "btn" or "-"
         local line1 = ("%s rem:%s code:%s x%d"):format(
             state.on and "ON " or "OFF",
             short(state.remoteName), short(state.code or "-"), state.fires)
-        local line2 = ("RM:%s clr:%d ui:%s%s"):format(
-            cs ~= nil and tostring(cs) or "-", state.clearedTotal, uiOk,
-            state.msg ~= "" and (" | " .. state.msg) or "")
-        local line3 = "rep:" .. short(state.lastReply ~= "" and state.lastReply or "-")
-        stt.Text = line1 .. "\n" .. line2 .. "\n" .. line3
+        local line2 = ("RM:%s clr:%d cand %d/%d %s"):format(
+            cs ~= nil and tostring(cs) or "-", state.clearedTotal,
+            state.candIdx, math.max(1, #state.cands),
+            state.userPick and "PICK" or (state.confident and "CONF" or "LOW"))
+        local rl = state.lastReply ~= "" and state.lastReply or (state.lastRet ~= "" and state.lastRet or "-")
+        local line3 = "rep/ret:" .. short(rl)
+        local line4 = state.msg ~= "" and state.msg or ""
+        stt.Text = line1 .. "\n" .. line2 .. "\n" .. line3 .. "\n" .. line4
     end
 
     upd()
 
-    -- ===== setup (semua logika di dalam pcall) =====
+    -- ===== setup =====
     local setupOk, setupErr = pcall(function()
         local ownFns = setmetatable({}, { __mode = "k" })
 
@@ -559,29 +697,22 @@ local function __main()
             if not ok then
                 state.lastErr = "fire: " .. tostring(ret)
                 logEv("fire err " .. tostring(ret))
+                return false, ret
             end
-            return ok, ret
-        end
-
-        local function classifyReply(s)
-            local low = string.lower(tostring(s or ""))
-            if string.find(low, "already", 1, true) or string.find(low, "sudah", 1, true)
-                or string.find(low, "used", 1, true) or string.find(low, "terpakai", 1, true)
-                or string.find(low, "claimed", 1, true) or string.find(low, "invalid", 1, true)
-                or string.find(low, "tidak", 1, true) then
-                return "REJECTED"
+            if ret ~= nil then
+                local s = dumpVal(ret)
+                state.lastRet = s
+                logEv("ret " .. remote.Name .. " = " .. s)
             end
-            if string.find(low, "success", 1, true) or string.find(low, "berhasil", 1, true)
-                or string.find(low, "received", 1, true) or string.find(low, "redeemed", 1, true)
-                or string.find(low, "+", 1, true) then
-                return "OK?"
-            end
-            return "OTHER"
+            return true, ret
         end
 
         local function attachReply(remote)
             if state.replyHooked[remote] then return end
             state.replyHooked[remote] = true
+            if not (remote:IsA("RemoteEvent") or (pcall(function() return remote:IsA("UnreliableRemoteEvent") end))) then
+                return
+            end
             pcall(function()
                 local c = remote.OnClientEvent:Connect(function(...)
                     local parts = {}
@@ -609,10 +740,13 @@ local function __main()
         end
 
         local function refreshTop()
+            if state.userPick then return end
             local c = state.cands[1]
             if c then
                 state.remote = c.remote
                 state.remoteName = c.name
+                state.candIdx = 1
+                state.confident = c.score >= 200
                 attachReply(c.remote)
             end
         end
@@ -635,7 +769,9 @@ local function __main()
             if ex then
                 if sc > ex.score then
                     ex.score = sc
+                    ex.src = src
                     sortCands()
+                    if sc >= 400 then state.userPick = false end
                     refreshTop()
                 end
                 return
@@ -644,57 +780,36 @@ local function __main()
             state.candMap[remote] = c
             table.insert(state.cands, c)
             sortCands()
+            if sc >= 400 then state.userPick = false end
             refreshTop()
-            if state.scanLogs < 15 then
+            if state.scanLogs < 20 then
                 state.scanLogs = state.scanLogs + 1
                 logEv(("cand +%d %s (%s)"):format(sc, full, src))
             end
             if upd then upd() end
         end
 
-        local function getConns(sig)
-            if type(getconnections) ~= "function" then return {} end
-            local ok, cs = pcall(getconnections, sig)
-            if ok and type(cs) == "table" then return cs end
-            return {}
+        local function recordUpRemote(v, keyName)
+            if #state.upRemotes >= 60 then return end
+            local s = (keyName and (tostring(keyName) .. "=") or "") .. v:GetFullName()
+            table.insert(state.upRemotes, s)
         end
 
-        local function connFn(conn)
-            local fn = nil
-            pcall(function() fn = conn.Function end)
-            if not fn then pcall(function() fn = conn.func end) end
-            if not fn then pcall(function() fn = conn.Callback end) end
-            if not fn then pcall(function() fn = conn[1] end) end
-            if type(fn) == "function" then return fn end
-            return nil
-        end
-
-        local function getUps(fn)
-            local out = {}
-            if type(getupvalues) == "function" then
-                local ok, ups = pcall(getupvalues, fn)
-                if ok and type(ups) == "table" then
-                    for i = 1, math.min(#ups, 50) do out[#out + 1] = ups[i] end
-                    return out
-                end
-            end
-            if debug and debug.getupvalue then
-                for i = 1, 50 do
-                    local ok, name, v = pcall(debug.getupvalue, fn, i)
-                    if not ok or name == nil then break end
-                    out[#out + 1] = v
-                end
-            end
-            return out
-        end
-
-        local function scanVal(v, src, budget, depth, visited)
+        local function scanVal(v, src, budget, depth, visited, keyName)
             if v == nil then return end
             budget.n = budget.n + 1
             if budget.n > budget.max then return end
             local t = typeof(v)
             if t == "Instance" then
-                if isRemote(v) then addCandidate(v, src) end
+                if isRemote(v) then
+                    recordUpRemote(v, keyName)
+                    local sc = nil
+                    if keyName and kwHit(keyName, REMOTE_KW) then
+                        sc = 400 + (src == "upval" and 100 or 0)
+                        logEv(("KEYMATCH %s -> %s (%s)"):format(tostring(keyName), v:GetFullName(), src))
+                    end
+                    addCandidate(v, src, sc)
+                end
                 return
             end
             if t == "string" then
@@ -708,17 +823,17 @@ local function __main()
                 if not visited[v] then
                     visited[v] = true
                     local n = 0
-                    for _, val in pairs(v) do
+                    for k, val in pairs(v) do
                         n = n + 1
-                        if n > 30 then break end
-                        scanVal(val, src, budget, depth + 1, visited)
+                        if n > 50 then break end
+                        scanVal(val, src, budget, depth + 1, visited, tostring(k))
                     end
                 end
             elseif t == "function" and depth < 2 then
                 if not visited[v] then
                     visited[v] = true
                     for _, val in ipairs(getUps(v)) do
-                        scanVal(val, src, budget, depth + 1, visited)
+                        scanVal(val, src, budget, depth + 1, visited, nil)
                     end
                 end
             end
@@ -726,7 +841,7 @@ local function __main()
 
         local function scanButtonUps(btn)
             if type(getconnections) ~= "function" then return end
-            local budget = { n = 0, max = 4000 }
+            local budget = { n = 0, max = 6000 }
             local visited = setmetatable({}, { __mode = "k" })
             for _, sn in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
                 local sig = nil
@@ -738,13 +853,36 @@ local function __main()
                             budget.n = budget.n + 1
                             if budget.n <= budget.max then
                                 for _, val in ipairs(getUps(fn)) do
-                                    scanVal(val, "upval", budget, 1, visited)
+                                    scanVal(val, "upval", budget, 1, visited, nil)
                                 end
                             end
                         end
                     end
                 end
             end
+        end
+
+        local function dumpButtonUps(btn)
+            local lines = {}
+            if type(getconnections) ~= "function" then
+                lines[#lines + 1] = "no getconnections"
+                return lines
+            end
+            for _, sn in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
+                local sig = nil
+                pcall(function() sig = btn[sn] end)
+                if sig then
+                    for _, conn in ipairs(getConns(sig)) do
+                        local fn = connFn(conn)
+                        if type(fn) == "function" and not ownFns[fn] then
+                            local ups = dumpUpsOf(fn)
+                            lines[#lines + 1] = sn .. ": " .. table.concat(ups, " | ")
+                            if #lines >= 6 then return lines end
+                        end
+                    end
+                end
+            end
+            return lines
         end
 
         local function scanRemotes()
@@ -763,9 +901,12 @@ local function __main()
                                 if not state.remoteByName[nm] then state.remoteByName[nm] = d end
                                 local full = string.lower(d:GetFullName())
                                 if not state.remoteByName[full] then state.remoteByName[full] = d end
+                                if d:IsA("RemoteFunction") and #state.rsRFs < 80 then
+                                    state.rsRFs[#state.rsRFs + 1] = d:GetFullName()
+                                end
                                 if kwHit(full, REMOTE_KW) then
                                     addCandidate(d, "rs", 10)
-                                    if #state.rsRemotes < 30 then
+                                    if #state.rsRemotes < 40 then
                                         state.rsRemotes[#state.rsRemotes + 1] = d:GetFullName()
                                     end
                                     attachReply(d)
@@ -784,7 +925,7 @@ local function __main()
                     state.lastErr = "rs scan: " .. tostring(errr)
                     logEv("rs scan err " .. tostring(errr))
                 end
-                logEv(("rs scan done, cand %d"):format(#state.cands))
+                logEv(("rs scan done, cand %d, rfs %d"):format(#state.cands, #state.rsRFs))
             end)
         end
 
@@ -796,9 +937,28 @@ local function __main()
             return txt
         end
 
+        local function hookBox(box)
+            if not box or state.boxHooked == box then return end
+            state.boxHooked = box
+            pcall(function()
+                local c = box:GetPropertyChangedSignal("Text"):Connect(function()
+                    local txt = tostring(box.Text or "")
+                    txt = txt:gsub("^%s+", ""):gsub("%s+$", "")
+                    if txt ~= "" then
+                        state.lastBoxText = txt
+                        state.lastBoxT = os.clock()
+                    end
+                end)
+                table.insert(CTX.conns, c)
+            end)
+        end
+
         local function hookButton(btn, box)
             state.uiBtn = btn
-            if box then state.uiBox = box end
+            if box then
+                state.uiBox = box
+                hookBox(box)
+            end
             if not state.origText and btn:IsA("TextButton") and btn.Text ~= "" then
                 state.origText = btn.Text
             end
@@ -806,10 +966,16 @@ local function __main()
             state.hooked[btn] = true
             local function onClick()
                 local code = getCodeFrom(state.uiBox or box)
+                if not code and state.lastBoxText and (os.clock() - state.lastBoxT) < 3 then
+                    code = state.lastBoxText
+                end
                 if not code then return end
                 state.code = code
                 logEv("code captured: " .. code)
                 task.spawn(function()
+                    local lines = dumpButtonUps(btn)
+                    state.upDump = lines
+                    for _, l in ipairs(lines) do logEv("UP " .. l) end
                     scanButtonUps(btn)
                     scanRemotes()
                 end)
@@ -839,7 +1005,6 @@ local function __main()
                 pcall(function()
                     box.TextEditable = true
                     box.Active = true
-                    if state.code and box.Text == state.code then box.Text = "" end
                 end)
             end
         end
@@ -944,25 +1109,6 @@ local function __main()
             return #cleared
         end
 
-        local function burst(n)
-            local r = state.remote
-            if not r or not r.Parent or not state.code then return end
-            local before = getCash()
-            n = n or 4
-            for _ = 1, n do
-                task.spawn(function()
-                    fireWith(r, state.code)
-                end)
-            end
-            task.wait(0.7)
-            local after = getCash()
-            state.fires = state.fires + n
-            local delta = (before ~= nil and after ~= nil) and (after - before) or nil
-            state.msg = ("burst %d dRM=%s"):format(n, tostring(delta))
-            logEv(state.msg)
-            if upd then upd() end
-        end
-
         local function runProbe()
             if state.probeBusy then return end
             if not state.remote or not state.code then
@@ -972,7 +1118,7 @@ local function __main()
                 return
             end
             state.probeBusy = true
-            logEv("probe start")
+            logEv("probe start " .. tostring(state.remoteName))
             task.spawn(function()
                 local r = state.remote
                 local code = state.code
@@ -1014,6 +1160,7 @@ local function __main()
 
         onEnabled = function()
             state.msg = "on"
+            state.warnedConf = false
             pcall(scanRemotes)
             if state.uiBtn then
                 task.spawn(function() scanButtonUps(state.uiBtn) end)
@@ -1025,9 +1172,7 @@ local function __main()
             if upd then upd() end
         end
 
-        onProbe = function()
-            runProbe()
-        end
+        onProbe = function() runProbe() end
 
         onClearNow = function()
             local n = clearFlags()
@@ -1035,6 +1180,68 @@ local function __main()
             reenableHiddenBtns()
             state.msg = "clear " .. tostring(n)
             logEv("manual clear " .. tostring(n))
+            if upd then upd() end
+        end
+
+        onNext = function()
+            if #state.cands == 0 then
+                state.msg = "no cands"
+                if upd then upd() end
+                return
+            end
+            state.candIdx = state.candIdx % #state.cands + 1
+            local c = state.cands[state.candIdx]
+            state.remote = c.remote
+            state.remoteName = c.name
+            state.userPick = true
+            state.confident = c.score >= 200
+            state.warnedConf = false
+            logEv(("pick %d/%d %s (score %d)"):format(state.candIdx, #state.cands, c.name, c.score))
+            attachReply(c.remote)
+            if upd then upd() end
+        end
+
+        onTry = function()
+            if not state.remote or not state.code then
+                state.msg = "try: belum ada remote/code"
+                logEv(state.msg)
+                if upd then upd() end
+                return
+            end
+            state.userPick = true
+            state.warnedConf = false
+            local before = getCash()
+            local ok, ret = fireWith(state.remote, state.code)
+            task.wait(0.6)
+            local after = getCash()
+            local delta = (before ~= nil and after ~= nil) and (after - before) or nil
+            state.msg = ("try %s ok=%s dRM=%s"):format(short(state.remoteName), tostring(ok), tostring(delta))
+            logEv(state.msg)
+            if delta and delta > 0 then
+                state.hitVariant = "TRY"
+                logEv("TRY HIT dRM=" .. tostring(delta))
+            end
+            if upd then upd() end
+        end
+
+        onDumpUp = function()
+            local btn = state.uiBtn
+            if not btn or not btn.Parent then
+                local box, b = findRedeemUIPure()
+                if box then state.uiBox = box; hookBox(box) end
+                btn = b
+                state.uiBtn = btn
+            end
+            if not btn then
+                state.msg = "dump: no redeem btn"
+                logEv(state.msg)
+                if upd then upd() end
+                return
+            end
+            local lines = dumpButtonUps(btn)
+            state.upDump = lines
+            for _, l in ipairs(lines) do logEv("UP " .. l) end
+            state.msg = ("updump %d lines"):format(#lines)
             if upd then upd() end
         end
 
@@ -1049,7 +1256,7 @@ local function __main()
                         if now - state.lastScan > 0.4 then
                             state.lastScan = now
                             local box, btn = findRedeemUIPure()
-                            if box then state.uiBox = box end
+                            if box then state.uiBox = box; hookBox(box) end
                             if btn then hookButton(btn, box) end
                         end
                         if not state.rsScanned and not state.rsScanning then scanRemotes() end
@@ -1059,21 +1266,28 @@ local function __main()
                             reenableUI()
                             reenableHiddenBtns()
                         end
+                        local conf = state.confident or state.userPick
                         if state.code and state.remote and state.remote.Parent then
-                            if now - state.lastFire >= 1.5 then
-                                state.lastFire = now
-                                local rem = state.remote
-                                local code = state.code
-                                task.spawn(function()
-                                    local okf = fireWith(rem, code)
-                                    if okf then
-                                        state.fires = state.fires + 1
-                                        if state.fires == 1 or state.fires % 10 == 0 then
-                                            logEv(("fire #%d -> %s"):format(state.fires, rem.Name))
+                            if conf then
+                                if now - state.lastFire >= 1.5 then
+                                    state.lastFire = now
+                                    local rem = state.remote
+                                    local code = state.code
+                                    task.spawn(function()
+                                        local okf = fireWith(rem, code)
+                                        if okf then
+                                            state.fires = state.fires + 1
+                                            if state.fires == 1 or state.fires % 10 == 0 then
+                                                logEv(("fire #%d -> %s"):format(state.fires, rem.Name))
+                                            end
+                                            if upd then upd() end
                                         end
-                                        if upd then upd() end
-                                    end
-                                end)
+                                    end)
+                                end
+                            elseif not state.warnedConf then
+                                state.warnedConf = true
+                                logEv("no confident remote — pakai NEXT lalu TRY")
+                                state.msg = "pilih remote: NEXT lalu TRY"
                             end
                         end
                         if now - state.lastUpd > 0.5 then
@@ -1100,18 +1314,6 @@ local function __main()
     else
         print("[RP] ready")
     end
-
-    -- stop bersih
-    local function cleanup()
-        CTX.stop = true
-        pcall(function()
-            local d = pg:FindFirstChild("RedeemDiagGUI")
-            if d then d:Destroy() end
-        end)
-    end
-    table.insert(CTX.conns, UIS.WindowFocusReleased:Connect(function() end))
-    -- expose cleanup via X? (panel tidak punya X; jalankan ulang script = cleanup otomatis di atas)
-    CTX.cleanup = cleanup
 end
 
 local ok, err = pcall(__main)
