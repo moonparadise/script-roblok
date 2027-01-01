@@ -1,10 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v43: pilih arena IDLE (RacePhase ~= Running), retry 3 arena,
---          DIAG scrollable + COPY/CLOSE + auto-DIAG saat host gagal / lap tak ketemu,
---          btns() kecualikan DiagGUI, DIAG tambah LAPBTN/LAPLBL + atribut arena
+-- FIX v42: DIAG scrollable + COPY/CLOSE + auto-DIAG saat host gagal / lap tak ketemu
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=43"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=42"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -479,10 +477,9 @@ local function __main()
 
     local function btns()
         local o = {}
-        local dgui = pg:FindFirstChild("DiagGUI")
         for _, d in ipairs(pg:GetDescendants()) do
             if d:IsA("GuiButton") and d.Visible then
-                if not isDescendantOf(d, CTX.gui) and not isDescendantOf(d, dgui) and isShown(d) then
+                if not isDescendantOf(d, CTX.gui) and isShown(d) then
                     local parts = {}
                     if d:IsA("TextButton") and d.Text ~= "" then
                         table.insert(parts, d.Text)
@@ -635,7 +632,7 @@ local function __main()
     end
 
     local function openRaceMenu()
-        local names = {"racing", "race", "play", "race now", "play race", "race menu", "open race", "race again", "teleport"}
+        local names = {"race", "play", "race now", "play race", "race menu", "open race", "race again", "teleport"}
         for _, nm in ipairs(names) do
             for _, bb in ipairs(btns()) do
                 if bb.t == nm then
@@ -715,7 +712,7 @@ local function __main()
         return false
     end
 
-    -- ===================== DIAG v3: teks lengkap + overlay scrollable =====================
+    -- ===================== DIAG v2: teks lengkap + overlay scrollable =====================
 
     local function guiOf(inst)
         local n = inst
@@ -750,7 +747,7 @@ local function __main()
         table.insert(L, ("BTN (%d): %s"):format(#bl, table.concat(bl, " | ")))
         table.insert(L, "")
 
-        -- 3) semua RemoteEvent / RemoteFunction di ReplicatedStorage
+        -- 3) semua RemoteEvent / RemoteFunction di ReplicatedStorage (tanpa filter nama)
         local rem = {}
         local rs = game:GetService("ReplicatedStorage")
         for _, d in ipairs(rs:GetDescendants()) do
@@ -778,47 +775,15 @@ local function __main()
         table.insert(L, ("VAL (%d): %s"):format(#vals, table.concat(vals, " | ")))
         table.insert(L, "")
 
-        -- 5) model race + semua atributnya
+        -- 5) model race + atribut RacePhase
         local races = {}
         for _, d in ipairs(workspace:GetChildren()) do
             if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
-                local at = {}
-                for k, v in pairs(d:GetAttributes()) do
-                    table.insert(at, k .. "=" .. tostring(v))
-                end
-                table.sort(at)
-                table.insert(races, ("%s [%s]"):format(d.Name, table.concat(at, ",")))
+                local ph = d:GetAttribute("RacePhase")
+                table.insert(races, ("%s phase=%s"):format(d.Name, tostring(ph)))
             end
         end
         table.insert(L, "RACE: " .. table.concat(races, " | "))
-        table.insert(L, "")
-
-        -- 6) LAPBTN: semua TextButton ber-"lap" (termasuk yang tersembunyi)
-        local lapbtn = {}
-        for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("TextButton") then
-                local txt = norm(d.Text ~= "" and d.Text or d.Name)
-                if string.find(txt, "lap", 1, true) then
-                    table.insert(lapbtn, ("%s{%s,%s}"):format(txt, guiOf(d), isShown(d) and "on" or "off"))
-                    if #lapbtn >= 60 then break end
-                end
-            end
-        end
-        table.insert(L, ("LAPBTN (%d): %s"):format(#lapbtn, table.concat(lapbtn, " | ")))
-        table.insert(L, "")
-
-        -- 7) LAPLBL: TextLabel ber-"lap"
-        local laplbl = {}
-        for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("TextLabel") then
-                local txt = norm(d.Text)
-                if string.find(txt, "lap", 1, true) then
-                    table.insert(laplbl, ("%s{%s,%s}"):format(txt, guiOf(d), isShown(d) and "on" or "off"))
-                    if #laplbl >= 40 then break end
-                end
-            end
-        end
-        table.insert(L, ("LAPLBL (%d): %s"):format(#laplbl, table.concat(laplbl, " | ")))
         return table.concat(L, "\n")
     end
 
@@ -916,7 +881,7 @@ local function __main()
         end)
     end
 
-    local function doHostFlow(laps, quiet)
+    local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
         -- 1) klik Host Race (retry + verifikasi panel lap muncul)
@@ -945,9 +910,7 @@ local function __main()
             task.wait(0.4)
         end
         if not hostOk then
-            if not quiet then
-                pcall(function() showDiag("HOST RACE GAGAL (4x)\n\n" .. diagText(), 8) end)
-            end
+            pcall(function() showDiag("HOST RACE GAGAL (4x)\n\n" .. diagText(), 8) end)
             return false
         end
         task.wait(0.3)
@@ -967,9 +930,7 @@ local function __main()
             task.wait(0.3)
         end
         if not lapClicked then
-            if not quiet then
-                pcall(function() showDiag("LAP " .. tostring(laps) .. " TIDAK KETEMU\n\n" .. diagText(), 8) end)
-            end
+            pcall(function() showDiag("LAP %d TIDAK KETEMU\n\n" .. diagText(), 8) end)
             return false
         end
         task.wait(0.3)
@@ -1261,8 +1222,7 @@ local function __main()
         return true
     end
 
-    -- FIX v43: prefer arena IDLE (RacePhase ~= "Running") terdekat; exclude = arena yang sudah dicoba
-    local function findBestRace(needIdle, exclude)
+    local function findBestRace()
         local v = getV()
         local pos = v and v:GetPivot().Position
         if not pos then
@@ -1271,26 +1231,8 @@ local function __main()
             pos = hrp and hrp.Position
         end
         if not pos then return AUTO.race end
-        local list = {}
-        for _, d in ipairs(workspace:GetChildren()) do
-            if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
-                if not (exclude and exclude[d]) then
-                    local sa = d:FindFirstChild("StartingArea")
-                    local a = sa and sa.Position or d:GetPivot().Position
-                    table.insert(list, {
-                        m = d,
-                        dist = (a - pos).Magnitude,
-                        idle = d:GetAttribute("RacePhase") ~= "Running",
-                    })
-                end
-            end
-        end
-        if #list == 0 then return nil end
-        table.sort(list, function(x, y)
-            if x.idle ~= y.idle then return x.idle end
-            return x.dist < y.dist
-        end)
-        return list[1].m
+        local r = nearRace(pos)
+        return r or AUTO.race
     end
 
     local function waitPhaseRunning(r, timeout)
@@ -1315,35 +1257,26 @@ local function __main()
         task.wait(0.5)
         task.wait(15)
 
+        local r = findBestRace()
+        if not r then
+            stt.Text = "race tidak ditemukan"
+            return false
+        end
+        AUTO.race = r
+
+        if not teleportToStartArea(r) then
+            stt.Text = "gagal teleport"
+            return false
+        end
+        task.wait(1.2)
+        waitRaceIdle(r, 8)
+
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
-        local okFlow = false
-        local tried = {}
 
         -- Reuse room hanya bila sebelumnya sudah host sukses
-        if AUTO.hostedOnce then
-            okFlow = tryReuseRoom()
-        end
-
-        -- FIX v43: pilih arena IDLE; kalau gagal, coba arena idle lain (maks 3)
-        for attempt = 1, 3 do
-            if okFlow or CTX.stop then break end
-            local r = findBestRace(true, tried)
-            if not r then
-                stt.Text = "race tidak ditemukan"
-                return false
-            end
-            AUTO.race = r
-            tried[r] = true
-
-            if not teleportToStartArea(r) then
-                stt.Text = "gagal teleport"
-                return false
-            end
-            task.wait(1.2)
-            waitRaceIdle(r, 8)
-
-            stt.Text = ("host %s (%d/3)"):format(r.Name, attempt)
-            okFlow = doHostFlow(laps, attempt < 3)
+        local okFlow = tryReuseRoom()
+        if not okFlow then
+            okFlow = doHostFlow(laps)
         end
 
         -- Fallback: set laps value + tembak remote host (best-effort)
@@ -1372,7 +1305,6 @@ local function __main()
         end
         AUTO.hostedOnce = true
 
-        local r = AUTO.race
         if not waitPhaseRunning(r, 30) then
             stt.Text = "race tidak Running"
             return false
