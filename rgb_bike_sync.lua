@@ -1,13 +1,7 @@
 --!nonstrict
--- rgb_bike_sync_v2.lua — RGB motor + capture remote paint TANPA hookmetamethod (anti-kick 267)
+-- rgb_bike_sync_v3.lua — RGB motor + capture remote paint (anti-freeze, anti-kick 267)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/rgb_bike_sync_v2.lua?v=2"))()
--- Alur:
---   1) Execute -> mode CAPT aktif, warna lokal OFF.
---   2) Di game buka menu warna motor, ganti warna SEKALI.
---   3) Script deteksi perubahan warna motor, scan remote paint dari callback menu & model motor.
---   4) Kandidat diuji dengan Color3 tes; kalau berhasil -> CAPTURED -> RGB lokal + SYNC ON.
---   Tombol NEXT/TRY untuk manual bila auto gagal. SYNC OFF kapan saja.
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/rgb_bike_sync_v3.lua?v=3"))()
 
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
@@ -18,7 +12,6 @@ local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 
--- bersihkan instance lama
 local old = genv.RGBBikeColor
 if type(old) == "table" then
     pcall(function() old.stop = true end)
@@ -35,20 +28,20 @@ genv.RGBBikeColor = CTX
 
 -- ===================== konfigurasi =====================
 
-local SPEEDS = { 0.15, 0.3, 0.5, 0.8, 1.2 }      -- hue per detik
-local RATES  = { 0.05, 0.1, 0.15, 0.25, 0.5 }    -- jeda fire remote (detik)
+local SPEEDS = { 0.15, 0.3, 0.5, 0.8, 1.2 }
+local RATES  = { 0.05, 0.1, 0.15, 0.25, 0.5 }
 local speedIdx, rateIdx = 3, 4
 
 local state = {
-    localOn = false,       -- mulai OFF; dinyalakan setelah capture berhasil
+    localOn = false,
     sync = false,
-    capturing = true,      -- mulai armed
+    capturing = true,
     filter = true,
     hue = 0,
     col = Color3.new(1, 1, 1),
     parts = 0,
     remoteName = "-",
-    captured = nil,        -- { remote, name, shortName, tpl }
+    captured = nil,
     captureChanged = false,
     captureStart = os.clock(),
     capChangeT = 0,
@@ -56,6 +49,8 @@ local state = {
     replaying = false,
     scanDirty = true,
     candIdx = 1,
+    scanning = false,
+    scanReason = "init",
 }
 
 local SKIP = {
@@ -250,23 +245,26 @@ local candidateMap = {}
 
 local PAINT_KW = {
     "paint","color","colour","skin","livery","wrap","custom","style","appearance",
-    "garage","apply","update","change","body","fairing","decal","styling","warna",
+    "garage","apply","update","change","body","fairing","styling","warna",
 }
 local BIKE_KW = {
-    "bike","vehicle","motor","moto","car","ride","kendaraan","helm","helmet",
+    "bike","vehicle","motor","moto","car","ride","kendaraan","helmet",
 }
 local BLACK = {
-    "admin","staff","ban","kick","announce","announcement","tutorial","freecam",
+    "admin","staff","ban","kick","announce","tutorial","freecam",
     "nametag","gauge","ragdoll","tyre","damper","gasstation","dyno","auction",
     "exhaust","catalog","equip","preview","cancel","snowball","avalanche","countdown",
     "intro","xmas","logan","abuse","panel","warp","teleport","bikestands","backfire",
-    "showown","freecamfocus","giver","serial","cash","restart","npc","tutorial",
+    "showown","freecamfocus","giver","serial","cash","restart","npc",
 }
+
+local candidateLogs = 0
 
 local function clearCandidates()
     candidates = {}
     candidateMap = {}
     state.candIdx = 1
+    candidateLogs = 0
 end
 
 local function isBlack(full)
@@ -290,7 +288,7 @@ local function scoreRemote(remote, source)
     end
     if source == "gui" then score = score + 120
     elseif source == "bike" then score = score + 100
-    elseif source == "workspace" then score = score + 20
+    elseif source == "rf" then score = score + 20
     elseif source == "rs" then score = score + 10
     end
     return score
@@ -302,83 +300,76 @@ local function addCandidate(remote, source, scoreOverride)
         or remote:IsA("UnreliableRemoteEvent")) then return end
     local sc = scoreOverride or scoreRemote(remote, source)
     if sc < 0 then return end
-    local full = remote:GetFullName()
-    if candidateMap[remote] then
-        if sc > candidateMap[remote].score then
-            candidateMap[remote].score = sc
-        end
+    local existing = candidateMap[remote]
+    if existing then
+        if sc > existing.score then existing.score = sc end
         return
     end
-    local c = { remote = remote, name = full, shortName = remote.Name, score = sc, source = source }
+    local c = { remote = remote, name = remote:GetFullName(), shortName = remote.Name,
+                score = sc, source = source }
     candidateMap[remote] = c
     table.insert(candidates, c)
     table.sort(candidates, function(a, b) return a.score > b.score end)
-    pcall(print, ("[RGBSYNC] cand +%d %s (%s)"):format(sc, full, source))
+    if candidateLogs < 20 then
+        candidateLogs = candidateLogs + 1
+        pcall(print, ("[RGBSYNC] cand +%d %s (%s)"):format(sc, c.name, source))
+    end
 end
 
--- ===================== scan function/upvalues (tanpa namecall hook) =====================
+-- ===================== indeks nama remote (tanpa FindFirstChild) =====================
 
-local function getFuncUpvalues(fn)
+local remoteIndex = {}
+local remoteIndexBuilt = false
+
+local function indexRemote(inst)
+    local nm = inst.Name:lower()
+    local arr = remoteIndex[nm]
+    if not arr then arr = {}; remoteIndex[nm] = arr end
+    if #arr < 8 then arr[#arr + 1] = inst end
+    local full = inst:GetFullName():lower()
+    arr = remoteIndex[full]
+    if not arr then arr = {}; remoteIndex[full] = arr end
+    if #arr < 8 then arr[#arr + 1] = inst end
+end
+
+local function lookupRemoteByName(s)
+    local key = string.lower(s)
+    local arr = remoteIndex[key]
+    if arr and #arr > 0 then return arr[1] end
+    -- coba segmen terakhir (nama) dari path
+    local start = 1
+    while true do
+        local p = string.find(key, ".", start, true)
+        if not p then break end
+        start = p + 1
+    end
+    if start > 1 then
+        local last = string.sub(key, start)
+        arr = remoteIndex[last]
+        if arr and #arr > 0 then return arr[1] end
+    end
+    return nil
+end
+
+-- ===================== scan inkremental =====================
+
+local function getFnUpvaluesLight(fn)
     local out = {}
     if type(getupvalues) == "function" then
         local ok, ups = pcall(getupvalues, fn)
         if ok and type(ups) == "table" then
-            for _, v in ipairs(ups) do table.insert(out, v) end
-        end
-    elseif debug and debug.getupvalue then
-        for i = 1, 200 do
-            local ok, name, v = pcall(debug.getupvalue, fn, i)
-            if not ok or name == nil then break end
-            table.insert(out, v)
+            for i = 1, math.min(#ups, 40) do out[#out + 1] = ups[i] end
+            return out
         end
     end
-    if type(getconstants) == "function" then
-        local ok, cs = pcall(getconstants, fn)
-        if ok and type(cs) == "table" then
-            for _, v in ipairs(cs) do table.insert(out, v) end
+    if debug and debug.getupvalue then
+        for i = 1, 40 do
+            local ok, name, v = pcall(debug.getupvalue, fn, i)
+            if not ok or name == nil then break end
+            out[#out + 1] = v
         end
     end
     return out
-end
-
-local function scanValue(v, depth, source, visited)
-    local t = typeof(v)
-    if t == "Instance" then
-        if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("UnreliableRemoteEvent") then
-            addCandidate(v, source)
-        end
-        return
-    end
-    if t == "string" then
-        if #v >= 3 and #v <= 60 and not string.find(v, " ", 1, true) then
-            local ok, inst = pcall(function() return game:FindFirstChild(v, true) end)
-            if ok and inst and (inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction")
-                or inst:IsA("UnreliableRemoteEvent")) then
-                addCandidate(inst, source .. "/str")
-            end
-        end
-        return
-    end
-    if t == "table" and depth < 3 then
-        if visited[v] then return end
-        visited[v] = true
-        local n = 0
-        for k, val in pairs(v) do
-            n = n + 1
-            if n > 100 then break end
-            scanValue(k, depth + 1, source, visited)
-            scanValue(val, depth + 1, source, visited)
-        end
-        return
-    end
-    if t == "function" and depth < 2 then
-        if visited[v] then return end
-        visited[v] = true
-        for _, val in ipairs(getFuncUpvalues(v)) do
-            scanValue(val, depth + 1, source, visited)
-        end
-        return
-    end
 end
 
 local function getConnectionsSafe(sig)
@@ -388,97 +379,190 @@ local function getConnectionsSafe(sig)
     return {}
 end
 
-local function scanGuiConnections()
-    if type(getconnections) ~= "function" then return end
-    local visited = {}
+local function scanValue(v, depth, visited, budget, source)
+    if v == nil then return end
+    budget.n = budget.n + 1
+    if budget.n > budget.max then return end
+    local t = typeof(v)
+    if t == "Instance" then
+        if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("UnreliableRemoteEvent") then
+            addCandidate(v, source)
+        end
+        return
+    end
+    if t == "string" then
+        if #v >= 3 and #v <= 80 then
+            local inst = lookupRemoteByName(v)
+            if inst then addCandidate(inst, source .. "/str") end
+        end
+        return
+    end
+    if t == "table" and depth < 2 then
+        if visited[v] then return end
+        visited[v] = true
+        local n = 0
+        for _, val in pairs(v) do
+            n = n + 1
+            if n > 25 then break end
+            if budget.n > budget.max then break end
+            scanValue(val, depth + 1, visited, budget, source)
+        end
+        return
+    end
+    if t == "function" and depth < 1 then
+        if visited[v] then return end
+        visited[v] = true
+        for _, val in ipairs(getFnUpvaluesLight(v)) do
+            scanValue(val, depth + 1, visited, budget, source)
+        end
+    end
+end
+
+local function collectGuiButtons()
+    local prio, vis, hid = {}, {}, {}
+    local KWS = {"paint","color","colour","warna","skin","livery","wrap","custom","styling","garage"}
+    local seen = 0
     for _, d in ipairs(pg:GetDescendants()) do
+        seen = seen + 1
+        if seen > 4000 then break end
         if d:IsA("GuiButton") and not isDescendantOf(d, CTX.gui) then
-            local signals = { "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }
-            for _, sn in ipairs(signals) do
-                local sig = d[sn]
-                if sig then
-                    local conns = getConnectionsSafe(sig)
-                    for _, c in ipairs(conns) do
-                        local fn = nil
-                        pcall(function() fn = c.Function end)
-                        if not fn then pcall(function() fn = c.func end) end
-                        if not fn then pcall(function() fn = c.Callback end) end
-                        if type(fn) == "function" then
-                            scanValue(fn, 0, "gui", visited)
+            local shown = false
+            pcall(function() shown = d.Visible and isShown(d) end)
+            local txt = ""
+            pcall(function()
+                if d:IsA("TextButton") then txt = string.lower(d.Text) end
+            end)
+            local nm = string.lower(d.Name)
+            local kwHit = false
+            for _, w in ipairs(KWS) do
+                if string.find(txt, w, 1, true) or string.find(nm, w, 1, true) then
+                    kwHit = true
+                    break
+                end
+            end
+            if kwHit then
+                if #prio < 120 then table.insert(prio, d) end
+            elseif shown then
+                if #vis < 120 then table.insert(vis, d) end
+            else
+                if #hid < 60 then table.insert(hid, d) end
+            end
+        end
+    end
+    local out = {}
+    for _, d in ipairs(prio) do table.insert(out, d) end
+    for _, d in ipairs(vis) do table.insert(out, d) end
+    for _, d in ipairs(hid) do table.insert(out, d) end
+    return out
+end
+
+local function scanPassBody(reason)
+    local budget = { n = 0, max = 3500 }
+
+    -- 1) indeks remote (sekali, chunked)
+    if not remoteIndexBuilt then
+        remoteIndexBuilt = true
+        local roots = { game:GetService("ReplicatedStorage"), game:GetService("ReplicatedFirst") }
+        for ri, root in ipairs(roots) do
+            local list = {}
+            local ok = pcall(function() list = root:GetDescendants() end)
+            if ok then
+                local c = 0
+                for _, d in ipairs(list) do
+                    c = c + 1
+                    if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                        indexRemote(d)
+                        local full = d:GetFullName():lower()
+                        if not isBlack(full) then
+                            for _, w in ipairs(PAINT_KW) do
+                                if string.find(full, w, 1, true) then
+                                    addCandidate(d, (ri == 1) and "rs" or "rf")
+                                    break
+                                end
+                            end
                         end
                     end
-                end
-            end
-        end
-    end
-end
-
-local function scanAllRemotes()
-    local bike = getBike()
-    if bike then
-        for _, d in ipairs(bike:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
-                addCandidate(d, "bike", 100)
-            end
-        end
-    end
-    local rs = game:GetService("ReplicatedStorage")
-    local rf = game:GetService("ReplicatedFirst")
-    for _, root in ipairs({ rs, workspace, rf }) do
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
-                local full = d:GetFullName():lower()
-                if not isBlack(full) then
-                    local hit = false
-                    for _, w in ipairs(PAINT_KW) do
-                        if string.find(full, w, 1, true) then hit = true; break end
-                    end
-                    if hit then
-                        addCandidate(d, (root == workspace) and "workspace" or "rs")
+                    if c % 200 == 0 then
+                        if CTX.stop then return end
+                        task.wait()
                     end
                 end
             end
         end
-    end
-end
-
--- ===================== deteksi perubahan warna motor (menu) =====================
-
-local watchedParts = setmetatable({}, { __mode = "k" })
-local scanAllRemotesRef, scanGuiConnectionsRef
-
-local function onBikeColorChanged()
-    if CTX.stop then return end
-    if state.replaying then return end
-    if state.capturing then
-        state.captureChanged = true
-        state.capChangeT = os.clock()
-        pcall(print, "[RGBSYNC] warna motor berubah (menu) — scan remote...")
-        pcall(function()
-            if scanAllRemotesRef then scanAllRemotesRef() end
-            if scanGuiConnectionsRef then scanGuiConnectionsRef() end
-        end)
-    end
-end
-
-local function watchBike()
-    local bike = getBike()
-    if not bike then return end
-    for _, d in ipairs(bike:GetDescendants()) do
-        if d:IsA("BasePart") and not watchedParts[d] then
-            watchedParts[d] = true
-            local conn = d:GetPropertyChangedSignal("Color"):Connect(onBikeColorChanged)
-            table.insert(CTX.conns, conn)
-        elseif d:IsA("SurfaceAppearance") and not watchedParts[d] then
-            watchedParts[d] = true
-            local conn = d:GetPropertyChangedSignal("Color"):Connect(onBikeColorChanged)
-            table.insert(CTX.conns, conn)
+        local bike0 = getBike()
+        if bike0 then
+            local c = 0
+            for _, d in ipairs(bike0:GetDescendants()) do
+                c = c + 1
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                    indexRemote(d)
+                    addCandidate(d, "bike", 100)
+                end
+                if c % 60 == 0 then
+                    if CTX.stop then return end
+                    task.wait()
+                end
+            end
         end
     end
+
+    -- 2) scan koneksi tombol GUI (incremental)
+    local btns = collectGuiButtons()
+    local processed = 0
+    for _, d in ipairs(btns) do
+        processed = processed + 1
+        if processed > 200 or budget.n > budget.max then break end
+        local signals = { "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }
+        for _, sn in ipairs(signals) do
+            local sig = nil
+            pcall(function() sig = d[sn] end)
+            if sig then
+                local conns = getConnectionsSafe(sig)
+                for _, conn in ipairs(conns) do
+                    local fn = nil
+                    pcall(function() fn = conn.Function end)
+                    if not fn then pcall(function() fn = conn.func end) end
+                    if not fn then pcall(function() fn = conn.Callback end) end
+                    if type(fn) == "function" then
+                        local visited = setmetatable({}, { __mode = "k" })
+                        scanValue(fn, 0, visited, budget, "gui")
+                    end
+                end
+            end
+        end
+        if processed % 10 == 0 then
+            if CTX.stop then return end
+            task.wait()
+        end
+    end
+    if reason then
+        pcall(print, ("[RGBSYNC] scan pass (%s) done: cand %d"):format(reason, #candidates))
+    end
 end
 
-scanAllRemotesRef = scanAllRemotes
-scanGuiConnectionsRef = scanGuiConnections
+local scanRunning = false
+local scanWanted = false
+local lastPassEnd = 0
+
+local function startScanPass(reason)
+    if scanRunning then scanWanted = true; return end
+    scanRunning = true
+    scanWanted = false
+    state.scanning = true
+    state.scanReason = reason or "loop"
+    task.spawn(function()
+        local ok, err = pcall(scanPassBody, reason)
+        if not ok then pcall(print, "[RGBSYNC] scan err: " .. tostring(err)) end
+        scanRunning = false
+        state.scanning = false
+        lastPassEnd = os.clock()
+    end)
+end
+
+local function requestScan(reason)
+    scanWanted = true
+    state.scanReason = reason or "loop"
+end
 
 -- ===================== template argumen remote =====================
 
@@ -555,7 +639,7 @@ local function verifyCandidate(c, testCol, maxTpl)
                 c.remote:FireServer(table.unpack(args, 1, #args))
             end
         end)
-        task.wait(0.35)
+        task.wait(0.3)
         state.replaying = false
         if testBikeColor(testCol, 0.1) then
             return tpl
@@ -565,12 +649,8 @@ local function verifyCandidate(c, testCol, maxTpl)
 end
 
 local function markCaptured(c, tpl)
-    state.captured = {
-        remote = c.remote,
-        name = c.name,
-        shortName = c.shortName or c.remote.Name,
-        tpl = tpl,
-    }
+    state.captured = { remote = c.remote, name = c.name,
+                       shortName = c.shortName or c.remote.Name, tpl = tpl }
     state.remoteName = c.name
     state.capturing = false
     state.localOn = true
@@ -604,11 +684,8 @@ end
 
 local function manualTry()
     if #candidates == 0 then
-        pcall(scanAllRemotes)
-        pcall(scanGuiConnections)
-    end
-    if #candidates == 0 then
-        if stt then stt.Text = "CAPT: no candidate" end
+        requestScan("manual")
+        if stt then stt.Text = "CAPT: scan..." end
         return
     end
     if state.candIdx > #candidates then state.candIdx = 1 end
@@ -629,13 +706,6 @@ end
 local function fireCaptured(col)
     local c = state.captured
     if not c then return false end
-    if not c.remote or not c.remote.Parent then
-        local ok, inst = pcall(function() return game:FindFirstChild(c.shortName or "", true) end)
-        if ok and inst and (inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction")
-            or inst:IsA("UnreliableRemoteEvent")) then
-            c.remote = inst
-        end
-    end
     if not c.remote or not c.remote.Parent then return false end
     local bike = getBike()
     local items = bike and collectParts(bike)
@@ -651,6 +721,33 @@ local function fireCaptured(col)
     end)
     state.replaying = false
     return ok
+end
+
+-- ===================== deteksi perubahan warna motor =====================
+
+local watchedParts = setmetatable({}, { __mode = "k" })
+
+local function onBikeColorChanged()
+    if CTX.stop then return end
+    if not state.capturing then return end
+    if state.replaying then return end
+    state.captureChanged = true
+    state.capChangeT = os.clock()
+    requestScan("colorchg")
+end
+
+local function watchBike()
+    local bike = getBike()
+    if not bike then return end
+    for _, d in ipairs(bike:GetDescendants()) do
+        if (d:IsA("BasePart") or d:IsA("SurfaceAppearance")) and not watchedParts[d] then
+            watchedParts[d] = true
+            local ok, conn = pcall(function()
+                return d:GetPropertyChangedSignal("Color"):Connect(onBikeColorChanged)
+            end)
+            if ok and conn then table.insert(CTX.conns, conn) end
+        end
+    end
 end
 
 -- ===================== GUI =====================
@@ -674,8 +771,9 @@ local function upd()
     local head
     if state.capturing then
         local n = #candidates
-        head = ("CAPT %s | cand %d/%d | rem:%s"):format(
-            state.captureChanged and "CHG" or "WAIT",
+        head = ("CAPT %s%s | cand %d/%d | %s"):format(
+            state.captureChanged and "CHG " or "WAIT ",
+            state.scanning and "SCAN" or "",
             math.min(state.candIdx, math.max(1, n)), n,
             shortName(state.remoteName))
     else
@@ -811,8 +909,7 @@ btnCapt = mk("CAPT ON", 84, 64, Color3.fromRGB(40, 90, 160), function()
         btnCapt.Text = "CAPT ON"
         btnCapt.BackgroundColor3 = Color3.fromRGB(40, 90, 160)
         watchBike()
-        pcall(scanAllRemotes)
-        pcall(scanGuiConnections)
+        requestScan("arm")
         if stt then stt.Text = "CAPT: ganti warna di menu..." end
         pcall(print, "[RGBSYNC] CAPT armed — ganti warna di menu motor sekali")
     end
@@ -862,11 +959,8 @@ end, 32)
 
 btnNext = mk("NEXT", 26, 52, Color3.fromRGB(45, 45, 70), function()
     if #candidates == 0 then
-        pcall(scanAllRemotes)
-        pcall(scanGuiConnections)
-    end
-    if #candidates == 0 then
-        if stt then stt.Text = "CAPT: no candidate" end
+        requestScan("manual")
+        if stt then stt.Text = "CAPT: scan..." end
         return
     end
     state.candIdx = state.candIdx % #candidates + 1
@@ -879,7 +973,6 @@ btnTry = mk("TRY", 82, 52, Color3.fromRGB(45, 45, 90), function()
     manualTry()
 end, 60)
 
--- drag panel
 local dg0, sp0, drag = nil, nil, false
 dg.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1
@@ -915,19 +1008,17 @@ end)
 
 -- ===================== loop utama =====================
 
+watchBike()
+requestScan("init")
+
 task.spawn(function()
     local lastT = os.clock()
     local lastScan = 0
     local lastUpd = 0
     local lastFire = 0
-    local lastCapScan = 0
     local lastWatch = 0
+    local lastPeriodic = 0
     local bike, items = nil, nil
-
-    -- scan awal saat armed
-    watchBike()
-    pcall(scanAllRemotes)
-    pcall(scanGuiConnections)
 
     while not CTX.stop do
         local now = os.clock()
@@ -940,10 +1031,12 @@ task.spawn(function()
                 lastWatch = now
                 watchBike()
             end
-            if now - lastCapScan > 0.8 then
-                lastCapScan = now
-                pcall(scanAllRemotes)
-                pcall(scanGuiConnections)
+            if now - lastPeriodic > 2.5 then
+                lastPeriodic = now
+                requestScan("periodic")
+            end
+            if scanWanted and not scanRunning and (now - lastPassEnd > 0.4) then
+                startScanPass(state.scanReason or "loop")
             end
             if not state.captureTrying and #candidates > 0 then
                 local ready = false
