@@ -1,8 +1,9 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v48: anti "Gameplay Paused" (nuke NetworkPause) + monitor checkpoint 10s -> Reset to checkpoint
+-- FIX v49: CP monitor diperbaiki — pause replay saat reset, resume dari sample terdekat,
+--          progress = CP number / Lap change (tanpa heuristik banner), DIAG menampilkan label CP
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=48"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=49"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -36,9 +37,11 @@ local function __main()
 
     local CTX = { stop = false, conns = {}, gui = nil, state = nil }
     genv.BRAInfection = CTX
-    local stt   -- forward-declare: dipakai doHostFlow sebelum label GUI dibuat
+    local stt            -- forward-declare: dipakai doHostFlow sebelum label GUI dibuat
+    local startPlay      -- forward-declare: dipakai CP monitor (reset) sebelum startPlay didefinisikan
+    local doStallReset   -- forward-declare: dipakai monitor loop
 
-    -- ===================== v48: anti "Gameplay Paused" (nuke NetworkPause) =====================
+    -- ===================== anti "Gameplay Paused" (nuke NetworkPause) =====================
     local PAUSE_NAMES = { ["NetworkPause"] = true, ["PauseMenu"] = true, ["PauseScreen"] = true }
 
     local function nukePauseIn(container)
@@ -284,7 +287,7 @@ local function __main()
     local SPEED = 1.9
     local AUTO_LAPS_OVERRIDE = 20
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
-    local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
+    local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false, startIdx = 1 }
     local AUTO = { enabled = false, laps = 20, busy = false, lastTrigger = 0, hostedOnce = false }
     local HOST_LOG = {}
     local function logHost(s)
@@ -419,13 +422,20 @@ local function __main()
 
         local sm = S.sm
         local n = #sm
+        -- v49: dukung mulai dari sample tertentu (S.startIdx) setelah reset checkpoint
+        local i0 = tonumber(S.startIdx) or 1
+        if i0 < 1 or i0 >= n then i0 = 1 end
+        local tOffset = (sm[i0] and sm[i0].t) or 0
+        if tOffset < 0 then tOffset = 0 end
+        if tOffset >= sm[n].t then i0 = 1; tOffset = 0 end
         local t0 = os.clock()
-        local i = 1
+        local i = i0
         local done = false
-        local dur = sm[n].t / SPEED
+        local dur = (sm[n].t - tOffset) / SPEED
+        if dur < 0.2 then dur = 0.2 end
 
         local function apply(t)
-            local ts = t * SPEED
+            local ts = t * SPEED + tOffset
             if ts > sm[n].t then ts = sm[n].t end
             while i < n and sm[i + 1].t <= ts do i = i + 1 end
             local a = sm[i]
@@ -498,6 +508,7 @@ local function __main()
                 st2.Steer = 0
             end)
         end
+        S.startIdx = 1
         S.play = false
         return true
     end
@@ -656,19 +667,23 @@ local function __main()
         return false
     end
 
-    -- ===================== v48: checkpoint stall monitor (10s -> Reset to checkpoint) =====================
+    -- ===================== v49: checkpoint stall monitor (10s -> Reset to checkpoint) =====================
     local CP = {
         active = false,
+        busy = false,
         stallSec = 10,
         lastNum = nil,
+        lastLap = nil,
+        everNum = false,
         lastHit = 0,
         lastReset = 0,
         resets = 0,
         label = nil,
-        bannerWas = false,
+        lapLabel = nil,
+        labelText = "-",
         lastLabelScan = 0,
+        lastLapScan = 0,
         lastFullScan = 0,
-        lastBannerScan = 0,
         lastPlayT = 0,
     }
 
@@ -677,12 +692,32 @@ local function __main()
         local n = string.match(low, "next[^%d]-cp%s*(%d+)")
         if not n then n = string.match(low, "cp%s*(%d+)") end
         if not n then n = string.match(low, "checkpoint%s*#?%s*(%d+)") end
+        if not n then n = string.match(low, "next[^%d]*(%d+)") end
         if n then return tonumber(n) end
+        return nil
+    end
+
+    local function parseLapInfo(text)
+        local low = tostring(text or ""):lower()
+        local a, b = string.match(low, "lap%s*(%d+)%s*/%s*(%d+)")
+        if a then return tonumber(a), tonumber(b) end
+        return nil
+    end
+
+    local function findLabelByParser(root, parser)
+        for _, d in ipairs(root:GetDescendants()) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible
+                and isShown(d) and not isDescendantOf(d, CTX.gui) then
+                local a = parser(d.Text or "")
+                if a then return d, a end
+            end
+        end
         return nil
     end
 
     local function readCPNumber(now)
         if CP.label and CP.label.Parent and CP.label.Visible then
+            CP.labelText = tostring(CP.label.Text or "")
             local n = parseCPNumber(CP.label.Text or "")
             if n then return n end
             CP.label = nil
@@ -691,27 +726,40 @@ local function __main()
             CP.lastLabelScan = now
             local rg = pg:FindFirstChild("RacingUI")
             if rg then
-                for _, d in ipairs(rg:GetDescendants()) do
-                    if d:IsA("TextLabel") and d.Visible and isShown(d) then
-                        local n = parseCPNumber(d.Text or "")
-                        if n and not isDescendantOf(d, CTX.gui) then
-                            CP.label = d
-                            return n
-                        end
-                    end
+                local d, n = findLabelByParser(rg, parseCPNumber)
+                if d then
+                    CP.label = d
+                    CP.labelText = tostring(d.Text or "")
+                    pcall(print, "[ride_obf] CP label: " .. CP.labelText)
+                    return n
                 end
             end
         end
         if now - CP.lastFullScan > 3 then
             CP.lastFullScan = now
-            for _, d in ipairs(pg:GetDescendants()) do
-                if d:IsA("TextLabel") and d.Visible and isShown(d) then
-                    local n = parseCPNumber(d.Text or "")
-                    if n and not isDescendantOf(d, CTX.gui) then
-                        CP.label = d
-                        return n
-                    end
-                end
+            local d, n = findLabelByParser(pg, parseCPNumber)
+            if d then
+                CP.label = d
+                CP.labelText = tostring(d.Text or "")
+                pcall(print, "[ride_obf] CP label: " .. CP.labelText)
+                return n
+            end
+        end
+        return nil
+    end
+
+    local function readLapNum(now)
+        if CP.lapLabel and CP.lapLabel.Parent and CP.lapLabel.Visible then
+            local a = parseLapInfo(CP.lapLabel.Text or "")
+            if a then return a end
+            CP.lapLabel = nil
+        end
+        if now - CP.lastLapScan > 0.5 then
+            CP.lastLapScan = now
+            local rg = pg:FindFirstChild("RacingUI")
+            if rg then
+                local d, a = findLabelByParser(rg, parseLapInfo)
+                if d then CP.lapLabel = d; return a end
             end
         end
         return nil
@@ -728,7 +776,8 @@ local function __main()
                     end
                     local t = norm(table.concat(parts, " ") .. " " .. d.Name)
                     if string.find(t, "reset to checkpoint", 1, true)
-                        or string.find(t, "reset checkpoint", 1, true) then
+                        or string.find(t, "reset checkpoint", 1, true)
+                        or (string.find(t, "reset", 1, true) and string.find(t, "checkpoint", 1, true)) then
                         return d
                     end
                 end
@@ -763,12 +812,16 @@ local function __main()
 
     local function cpStart()
         CP.active = true
+        CP.busy = false
         CP.lastNum = nil
+        CP.lastLap = nil
+        CP.everNum = false
         CP.lastHit = os.clock()
         CP.lastReset = 0
         CP.resets = 0
         CP.label = nil
-        CP.bannerWas = false
+        CP.lapLabel = nil
+        CP.labelText = "-"
         CP.lastPlayT = os.clock()
         pcall(print, "[ride_obf] CP monitor start (stall " .. tostring(CP.stallSec) .. "s)")
     end
@@ -776,7 +829,75 @@ local function __main()
     local function cpStop()
         if CP.active then
             CP.active = false
+            CP.busy = false
             pcall(print, "[ride_obf] CP monitor stop (resets=" .. tostring(CP.resets) .. ")")
+        end
+    end
+
+    doStallReset = function()
+        if CP.busy then return end
+        CP.busy = true
+        CP.resets = CP.resets + 1
+        CP.lastReset = os.clock()
+        CP.lastHit = os.clock()
+        local msg = ("CP stall -> reset #%d (CP %s)"):format(CP.resets, tostring(CP.lastNum))
+        if stt then stt.Text = msg end
+        S.diagUntil = os.clock() + 2
+        pcall(print, "[ride_obf] " .. msg)
+
+        -- 1) jeda replay supaya teleport Reset to checkpoint tidak ditimpa REP_IN
+        pcall(RunService.UnbindFromRenderStep, "REP_IN")
+        S.stop = true
+        local dl = os.clock() + 2
+        while S.play and os.clock() < dl do task.wait(0.05) end
+        task.wait(0.15)
+
+        -- 2) tekan tombol Reset to checkpoint
+        local ok = pressResetCheckpoint()
+        task.wait(0.35)
+        if not ok then
+            ok = pressResetCheckpoint()
+            task.wait(0.35)
+        end
+        if not ok then
+            local b = findResetCheckpointBtn()
+            if b then
+                pcall(function()
+                    local ap = b.AbsolutePosition
+                    local as = b.AbsoluteSize
+                    if type(mousemoveabs) == "function" then
+                        mousemoveabs(ap.X + as.X / 2, ap.Y + as.Y / 2)
+                    end
+                end)
+                task.wait(0.05)
+                pcall(function() if type(mouse1click) == "function" then mouse1click() end end)
+                task.wait(0.3)
+            end
+        end
+        task.wait(0.6)
+
+        -- 3) resume replay dari sample terdekat dengan posisi motor sekarang
+        local v = getV()
+        if v and #S.sm >= 10 then
+            local p = v:GetPivot().Position
+            local best, bd = 1, 1e9
+            for idx = 1, #S.sm do
+                local s = S.sm[idx]
+                if s then
+                    local d = (Vector3.new(s.px, s.py, s.pz) - p).Magnitude
+                    if d < bd then bd = d; best = idx end
+                end
+            end
+            S.startIdx = best
+            pcall(print, ("[ride_obf] resume replay sample %d/%d (dist %.1f)"):format(best, #S.sm, bd))
+        else
+            S.startIdx = 1
+        end
+
+        CP.busy = false
+        S.stop = false
+        if S.loop and not CTX.stop and startPlay then
+            pcall(startPlay)
         end
     end
 
@@ -785,14 +906,17 @@ local function __main()
             task.wait(0.25)
             if CTX.stop then break end
             if CP.active then
-                if S.stop then
+                local now = os.clock()
+                if CP.busy then
+                    -- reset sedang berjalan
+                elseif S.stop then
                     cpStop()
                 else
-                    local now = os.clock()
                     if S.play then CP.lastPlayT = now end
 
                     local num = readCPNumber(now)
                     if num ~= nil then
+                        CP.everNum = true
                         if CP.lastNum == nil then
                             CP.lastNum = num
                             CP.lastHit = now
@@ -802,38 +926,23 @@ local function __main()
                         end
                     end
 
-                    -- banner "CHECKPOINT" muncul = progress
-                    if now - CP.lastBannerScan > 0.3 then
-                        CP.lastBannerScan = now
-                        local bvis = false
-                        local rg = pg:FindFirstChild("RacingUI")
-                        if rg then
-                            for _, d in ipairs(rg:GetDescendants()) do
-                                if d:IsA("TextLabel") and d.Visible and isShown(d) then
-                                    local t = norm(d.Text or "")
-                                    if t == "checkpoint" then bvis = true; break end
-                                end
-                            end
+                    local lapA = readLapNum(now)
+                    if lapA ~= nil then
+                        if CP.lastLap == nil then
+                            CP.lastLap = lapA
+                            CP.lastHit = now
+                        elseif lapA ~= CP.lastLap then
+                            CP.lastLap = lapA
+                            CP.lastHit = now
                         end
-                        if bvis and not CP.bannerWas then CP.lastHit = now end
-                        CP.bannerWas = bvis
                     end
 
-                    -- 10 detik tanpa checkpoint bertambah -> tekan Reset to checkpoint
-                    if now - CP.lastHit >= CP.stallSec then
+                    if CP.everNum and (now - CP.lastHit >= CP.stallSec) then
                         if now - CP.lastReset >= 6 then
-                            CP.lastReset = now
-                            CP.resets = CP.resets + 1
-                            if stt then
-                                stt.Text = ("CP stall %ds (CP %s) -> reset"):format(
-                                    CP.stallSec, tostring(CP.lastNum))
-                            end
-                            pressResetCheckpoint()
-                            CP.lastHit = os.clock()
+                            doStallReset()
                         end
                     end
 
-                    -- kalau playback sudah berhenti lama (race selesai), matikan monitor
                     if (now - CP.lastPlayT) > 6 then
                         cpStop()
                     end
@@ -985,7 +1094,7 @@ local function __main()
         return false
     end
 
-    -- ===================== v46/v47: pemilihan lap (scroll + verify) =====================
+    -- ===================== pemilihan lap (scroll + verify) =====================
 
     local function inRacingUI(inst)
         local rg = pg:FindFirstChild("RacingUI")
@@ -1342,7 +1451,7 @@ local function __main()
         return ok
     end
 
-    -- ===================== DIAG v4 =====================
+    -- ===================== DIAG =====================
 
     local function guiOf(inst)
         local n = inst
@@ -1355,7 +1464,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v48"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v49"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1442,8 +1551,9 @@ local function __main()
         end
         table.insert(L, "RACE: " .. table.concat(races, " | "))
         table.insert(L, "")
-        table.insert(L, ("CP: active=%s last=%s resets=%d stall=%ds"):format(
-            tostring(CP.active), tostring(CP.lastNum), CP.resets, CP.stallSec))
+        table.insert(L, ("CP: active=%s busy=%s last=%s everNum=%s resets=%d stall=%ds label=[%s]"):format(
+            tostring(CP.active), tostring(CP.busy), tostring(CP.lastNum), tostring(CP.everNum),
+            CP.resets, CP.stallSec, tostring(CP.labelText)))
         table.insert(L, ("HOSTLOG (%d): %s"):format(#HOST_LOG, table.concat(HOST_LOG, " || ")))
         return table.concat(L, "\n")
     end
@@ -1655,7 +1765,7 @@ local function __main()
         return false
     end
 
-    local function startPlay()
+    startPlay = function()
         if S.rec or S.play then return end
         if #S.sm < 10 then loadf() end
         if #S.sm < 10 then stt.Text = "belum ada rekaman"; return end
@@ -2023,7 +2133,8 @@ local function __main()
         bl.Text = "LOOP ON"
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
         S.stop = false
-        cpStart()   -- v48: mulai monitor checkpoint (10 detik tanpa progress -> Reset to checkpoint)
+        S.startIdx = 1
+        cpStart()
         startPlay()
         return true
     end
