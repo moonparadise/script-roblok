@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v46: urutan mode->lap (circuit reset lap), scroll CanvasPosition+wheel, verifikasi ✓
+-- FIX v47: jeda 5 detik setelah START RACE sebelum PLAY+LOOP (lampu balapan selesai dulu)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=46"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=47"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -747,7 +747,7 @@ local function __main()
         return false
     end
 
-    -- ===================== v46: pemilihan lap (scroll + verify) =====================
+    -- ===================== v46/v47: pemilihan lap (scroll + verify) =====================
 
     local function inRacingUI(inst)
         local rg = pg:FindFirstChild("RacingUI")
@@ -869,6 +869,35 @@ local function __main()
             end
             p = p.Parent
         end
+    end
+
+    local function revealHiddenLapPanel()
+        local rg = pg:FindFirstChild("RacingUI")
+        if not rg then return false end
+        local revealed = false
+        local seen = {}
+        for _, d in ipairs(rg:GetDescendants()) do
+            if d:IsA("GuiButton") then
+                local raw = norm(rawButtonText(d))
+                local nm = norm(d.Name)
+                local isLapOpt = string.match(nm, "^opt_?%d+$") ~= nil
+                    or ((#raw <= 30) and string.find(raw, "lap", 1, true) ~= nil)
+                if isLapOpt or raw == "host" or string.find(raw, "circuit", 1, true) then
+                    local node = d.Parent
+                    while node and node ~= rg and node ~= pg do
+                        if node:IsA("GuiObject") and not node.Visible then
+                            if not seen[node] then
+                                seen[node] = true
+                                pcall(function() node.Visible = true end)
+                                revealed = true
+                            end
+                        end
+                        node = node.Parent
+                    end
+                end
+            end
+        end
+        return revealed
     end
 
     local function candidateScrollFrames()
@@ -1088,7 +1117,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v46"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v47"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1325,7 +1354,6 @@ local function __main()
         task.wait(0.3)
 
         -- 1.5) pastikan mode Circuit dipilih SEBELUM memilih lap
-        --      (klik mode bisa me-reset pilihan lap ke default 1 lap)
         local circuitBtn = nil
         for _, bb in ipairs(btns()) do
             if bb.t == "circuit" then circuitBtn = bb; break end
@@ -1743,9 +1771,12 @@ local function __main()
         end
 
         while S.play and not CTX.stop do task.wait(0.1) end
-        if not isFirst then
-            task.wait(3)
-        end
+
+        -- v47: tunggu lampu/countdown balapan selesai (~5 detik) sebelum PLAY+LOOP
+        task.wait(5)
+        if stt then stt.Text = "tunggu lampu selesai..." end
+        task.wait(0.01)
+
         S.loop = true
         bl.Text = "LOOP ON"
         bl.BackgroundColor3 = Color3.fromRGB(50, 80, 190)
