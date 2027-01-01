@@ -1,8 +1,9 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v42: DIAG scrollable + COPY/CLOSE + auto-DIAG saat host gagal / lap tak ketemu
+-- FIX v43: single-signal host click + panel diff detection + lap pick (20 / terbesar)
+--          + reveal hidden lap panel + reuse room via entri racing + DIAG diperluas
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=42"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=43"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -234,6 +235,11 @@ local function __main()
     local HZ, MAXT, LOOPD, SAVE = 30, 240, 0.5, "replay_lap.json"
     local S = { rec = false, play = false, wait = false, sm = {}, t0 = 0, loop = false, stop = false }
     local AUTO = { enabled = false, laps = 20, busy = false, lastTrigger = 0, hostedOnce = false }
+    local HOST_LOG = {}
+    local function logHost(s)
+        table.insert(HOST_LOG, s)
+        if #HOST_LOG > 24 then table.remove(HOST_LOG, 1) end
+    end
     CTX.state = S
 
     local function getV()
@@ -515,6 +521,34 @@ local function __main()
         pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Up) end end)
     end
 
+    local function fireMode(b, mode)
+        if mode == "click" then
+            pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Click) end end)
+        elseif mode == "act" then
+            pcall(function() if type(firesignal) == "function" then firesignal(b.Activated) end end)
+        elseif mode == "downup" then
+            pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Down) end end)
+            task.wait(0.05)
+            pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Up) end end)
+        else
+            fireHard(b)
+        end
+    end
+
+    local function btnSet()
+        local s = {}
+        for _, bb in ipairs(btns()) do s[bb.b] = true end
+        return s
+    end
+
+    local function newButtons(before)
+        local out = {}
+        for _, bb in ipairs(btns()) do
+            if not before[bb.b] then table.insert(out, bb) end
+        end
+        return out
+    end
+
     local function clickExact(text, exclude)
         text = norm(text)
         for _, bb in ipairs(btns()) do
@@ -577,7 +611,7 @@ local function __main()
         local e = s:gsub("(%W)", "%%%1")
         if string.find(t, e .. "[%s:]*laps?") then return true end
         if string.find(t, "laps?[%s:]*" .. e) then return true end
-        if t == s then return true end
+        if t == s or t == (s .. "x") then return true end
         return false
     end
 
@@ -656,6 +690,7 @@ local function __main()
         return true
     end
 
+    -- reuse room: tombol Start langsung, atau buka entri room ("racing"/nama player) lalu cari Start
     local function tryReuseRoom()
         if not AUTO.hostedOnce then return false end
         local myStart = findMyRoomStart()
@@ -663,6 +698,18 @@ local function __main()
             fire(myStart.b)
             task.wait(0.5)
             return true
+        end
+        for _, bb in ipairs(btns()) do
+            if bb.t == "racing" or string.find(bb.t, lp.Name:lower(), 1, true) then
+                fire(bb.b)
+                task.wait(0.6)
+                local s2 = findMyRoomStart()
+                if s2 then
+                    fire(s2.b)
+                    task.wait(0.5)
+                    return true
+                end
+            end
         end
         return false
     end
@@ -686,16 +733,16 @@ local function __main()
         local rs = game:GetService("ReplicatedStorage")
         local fired = false
         for _, d in ipairs(rs:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
                 local n = d.Name:lower()
                 local isHost = string.find(n, "host", 1, true) ~= nil
                     or (string.find(n, "create", 1, true) ~= nil and string.find(n, "room", 1, true) ~= nil)
                 if isHost then
                     pcall(function()
-                        if d:IsA("RemoteEvent") then
-                            d:FireServer(laps)
-                        else
+                        if d:IsA("RemoteFunction") then
                             d:InvokeServer(laps)
+                        else
+                            d:FireServer(laps)
                         end
                         fired = true
                     end)
@@ -712,7 +759,70 @@ local function __main()
         return false
     end
 
-    -- ===================== DIAG v2: teks lengkap + overlay scrollable =====================
+    local function lapOptions()
+        local o = {}
+        for _, bb in ipairs(btns()) do
+            if string.find(bb.t, "lap", 1, true) then
+                local n = tonumber(string.match(bb.t, "(%d+)") or "")
+                table.insert(o, { bb = bb, n = n or 0 })
+            end
+        end
+        return o
+    end
+
+    local function pickLapButton(laps)
+        local opts = lapOptions()
+        for _, o in ipairs(opts) do
+            if o.n == laps then return o.bb, o.n end
+        end
+        for _, bb in ipairs(btns()) do
+            if bb.t == tostring(laps) or bb.t == (tostring(laps) .. "x") then
+                return bb, laps
+            end
+        end
+        local best, bn = nil, -1
+        for _, o in ipairs(opts) do
+            if o.n > bn then bn = o.n; best = o.bb end
+        end
+        if best then return best, bn end
+        return nil, nil
+    end
+
+    -- fallback: paksa panel lap tersembunyi di RacingUI muncul
+    local function revealHiddenLapPanel()
+        local rg = pg:FindFirstChild("RacingUI")
+        if not rg then return false end
+        local revealed = false
+        local seen = {}
+        for _, d in ipairs(rg:GetDescendants()) do
+            if d:IsA("GuiButton") then
+                local parts = {}
+                if d:IsA("TextButton") and d.Text ~= "" then table.insert(parts, d.Text) end
+                for _, ch in ipairs(d:GetDescendants()) do
+                    if ch:IsA("TextLabel") and ch.Text ~= "" then table.insert(parts, ch.Text) end
+                end
+                local txt = norm(table.concat(parts, " ") .. " " .. d.Name)
+                if string.find(txt, "lap", 1, true) or txt == "host"
+                   or string.find(txt, "circuit", 1, true) then
+                    local node = d.Parent
+                    while node and node ~= rg and node ~= pg do
+                        if node:IsA("GuiObject") and not node.Visible then
+                            if not seen[node] then
+                                seen[node] = true
+                                pcall(function() node.Visible = true end)
+                                revealed = true
+                            end
+                            break
+                        end
+                        node = node.Parent
+                    end
+                end
+            end
+        end
+        return revealed
+    end
+
+    -- ===================== DIAG v3 =====================
 
     local function guiOf(inst)
         local n = inst
@@ -725,10 +835,9 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v43"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
-        -- 1) ScreenGui / LayerCollector di PlayerGui
         local guis = {}
         for _, g in ipairs(pg:GetChildren()) do
             if g:IsA("LayerCollector") then
@@ -739,7 +848,6 @@ local function __main()
         table.insert(L, "GUI: " .. table.concat(guis, " | "))
         table.insert(L, "")
 
-        -- 2) tombol terlihat (teks + GUI induknya)
         local bl = {}
         for _, bb in ipairs(btns()) do
             table.insert(bl, ("%s {%s}"):format(bb.t, guiOf(bb.b)))
@@ -747,35 +855,60 @@ local function __main()
         table.insert(L, ("BTN (%d): %s"):format(#bl, table.concat(bl, " | ")))
         table.insert(L, "")
 
-        -- 3) semua RemoteEvent / RemoteFunction di ReplicatedStorage (tanpa filter nama)
-        local rem = {}
-        local rs = game:GetService("ReplicatedStorage")
-        for _, d in ipairs(rs:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-                table.insert(rem, d:GetFullName())
-                if #rem >= 150 then break end
-            end
-        end
-        table.insert(L, ("REM RS (%d): %s"):format(#rem, table.concat(rem, " | ")))
-        table.insert(L, "")
-
-        -- 4) Value yang namanya mengandung lap / race / room / host
-        local vals = {}
-        for _, d in ipairs(rs:GetDescendants()) do
-            if d:IsA("IntValue") or d:IsA("NumberValue") or d:IsA("StringValue")
-               or d:IsA("BoolValue") then
-                local nm = d.Name:lower()
-                if string.find(nm, "lap", 1, true) or string.find(nm, "race", 1, true)
-                   or string.find(nm, "room", 1, true) or string.find(nm, "host", 1, true) then
-                    table.insert(vals, ("%s=%s"):format(d:GetFullName(), tostring(d.Value)))
-                    if #vals >= 80 then break end
+        -- hidden buttons di RacingUI
+        local hidden = {}
+        local rg = pg:FindFirstChild("RacingUI")
+        if rg then
+            for _, d in ipairs(rg:GetDescendants()) do
+                if d:IsA("GuiButton") and not d.Visible then
+                    local parts = {}
+                    if d:IsA("TextButton") and d.Text ~= "" then table.insert(parts, d.Text) end
+                    for _, ch in ipairs(d:GetDescendants()) do
+                        if ch:IsA("TextLabel") and ch.Text ~= "" then table.insert(parts, ch.Text) end
+                    end
+                    table.insert(hidden, ("%s/%s"):format(norm(d.Name), norm(table.concat(parts, " "))))
+                    if #hidden >= 40 then break end
                 end
             end
         end
-        table.insert(L, ("VAL (%d): %s"):format(#vals, table.concat(vals, " | ")))
+        table.insert(L, ("HIDDEN RacingUI (%d): %s"):format(#hidden, table.concat(hidden, " | ")))
         table.insert(L, "")
 
-        -- 5) model race + atribut RacePhase
+        -- remote race/lap/host/room di seluruh tempat (RS + workspace + ReplicatedFirst)
+        local rem2 = {}
+        for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace, game:GetService("ReplicatedFirst")}) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                    local nm = d.Name:lower()
+                    if string.find(nm, "race", 1, true) or string.find(nm, "lap", 1, true)
+                       or string.find(nm, "host", 1, true) or string.find(nm, "room", 1, true)
+                       or string.find(nm, "start", 1, true) then
+                        table.insert(rem2, d:GetFullName())
+                        if #rem2 >= 60 then break end
+                    end
+                end
+            end
+        end
+        table.insert(L, ("REM RACE (%d): %s"):format(#rem2, table.concat(rem2, " | ")))
+        table.insert(L, "")
+
+        -- Value lap/phase di RS + workspace + PlayerGui
+        local vals2 = {}
+        for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace, pg}) do
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("IntValue") or d:IsA("NumberValue") or d:IsA("StringValue") then
+                    local nm = d.Name:lower()
+                    if string.find(nm, "lap", 1, true) or string.find(nm, "racephase", 1, true)
+                       or string.find(nm, "phase", 1, true) then
+                        table.insert(vals2, ("%s=%s"):format(d:GetFullName(), tostring(d.Value)))
+                        if #vals2 >= 40 then break end
+                    end
+                end
+            end
+        end
+        table.insert(L, ("VAL2 (%d): %s"):format(#vals2, table.concat(vals2, " | ")))
+        table.insert(L, "")
+
         local races = {}
         for _, d in ipairs(workspace:GetChildren()) do
             if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
@@ -784,6 +917,8 @@ local function __main()
             end
         end
         table.insert(L, "RACE: " .. table.concat(races, " | "))
+        table.insert(L, "")
+        table.insert(L, ("HOSTLOG (%d): %s"):format(#HOST_LOG, table.concat(HOST_LOG, " || ")))
         return table.concat(L, "\n")
     end
 
@@ -881,82 +1016,104 @@ local function __main()
         end)
     end
 
+    local function findHostBtn()
+        for _, b in ipairs(btns()) do
+            if b.t == "host race" or string.find(b.t, "host race", 1, true) then
+                return b
+            end
+        end
+        return nil
+    end
+
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
-        -- 1) klik Host Race (retry + verifikasi panel lap muncul)
+        -- 1) klik Host Race: coba tiap mode signal secara terpisah (hindari toggle buka-tutup)
         local hostOk = false
-        for attempt = 1, 4 do
+        local modes = {"click", "act", "downup"}
+        for mi, mode in ipairs(modes) do
             if CTX.stop then break end
-            local hb = nil
-            for _, b in ipairs(btns()) do
-                if b.t == "host race" or string.find(b.t, "host race", 1, true) then
-                    hb = b
-                    break
-                end
-            end
-            if hb then
-                if stt then stt.Text = ("host coba %d/4"):format(attempt) end
-                fire(hb.b)
-                task.wait(0.6)
-                if lapPanelOpen() then hostOk = true; break end
-                fireHard(hb.b)
-                task.wait(0.6)
-                if lapPanelOpen() then hostOk = true; break end
-            else
+            local before = btnSet()
+            local hb = findHostBtn()
+            if not hb then
                 openRaceMenu()
                 task.wait(0.5)
+                hb = findHostBtn()
             end
-            task.wait(0.4)
+            if hb then
+                if stt then stt.Text = ("host %s %d/3"):format(mode, mi) end
+                fireMode(hb.b, mode)
+                task.wait(0.8)
+                local nb = newButtons(before)
+                local names = {}
+                for i = 1, math.min(#nb, 5) do table.insert(names, nb[i].t) end
+                logHost(("%s -> %d new btn [%s]"):format(mode, #nb, table.concat(names, ", ")))
+                if #nb > 0 or lapPanelOpen() then hostOk = true; break end
+            else
+                logHost(("mode %s: host btn tidak ada"):format(mode))
+            end
+            task.wait(0.2)
         end
         if not hostOk then
-            pcall(function() showDiag("HOST RACE GAGAL (4x)\n\n" .. diagText(), 8) end)
-            return false
-        end
-        task.wait(0.3)
-
-        -- 2) pilih lap
-        local lapClicked = false
-        local dl = os.clock() + 5
-        while os.clock() < dl and not CTX.stop do
-            for _, bb in ipairs(btns()) do
-                if matchLapsButton(bb, laps) then
-                    fire(bb.b)
-                    lapClicked = true
-                    break
-                end
+            -- coba reveal panel tersembunyi sekali
+            if revealHiddenLapPanel() then
+                task.wait(0.4)
+                logHost("reveal hidden panel")
+                hostOk = lapPanelOpen()
             end
-            if lapClicked then break end
-            task.wait(0.3)
         end
-        if not lapClicked then
-            pcall(function() showDiag("LAP %d TIDAK KETEMU\n\n" .. diagText(), 8) end)
+        if not hostOk then
+            pcall(function() showDiag("HOST RACE GAGAL (semua mode)\n\n" .. diagText(), 8) end)
             return false
         end
         task.wait(0.3)
 
-        -- 3) circuit
+        -- 2) pilih lap: 20 -> kalau tidak ada, lap terbesar yang tersedia
+        local lapBtn, chosen = pickLapButton(laps)
+        if not lapBtn then
+            if revealHiddenLapPanel() then
+                task.wait(0.3)
+                lapBtn, chosen = pickLapButton(laps)
+            end
+        end
+        if lapBtn then
+            fire(lapBtn.b)
+            if stt then stt.Text = ("lap %s dipilih"):format(tostring(chosen)) end
+            logHost(("lap selected: %s"):format(tostring(chosen)))
+            task.wait(0.3)
+        else
+            logHost("tidak ada tombol lap — lanjut")
+        end
+
+        -- 3) circuit (opsional)
         for _, bb in ipairs(btns()) do
-            if bb.t == "circuit" then
+            if bb.t == "circuit" or string.find(bb.t, "circuit", 1, true) then
                 fire(bb.b)
+                task.wait(0.3)
                 break
             end
         end
-        task.wait(0.25)
 
-        -- 4) host
-        local hostClicked = false
-        dl = os.clock() + 5
-        while os.clock() < dl and not CTX.stop do
-            hostClicked = clickExact("host")
-            if hostClicked then break end
-            task.wait(0.3)
+        -- 4) host (coba mode berurutan)
+        for _, mode in ipairs({"click", "act", "downup"}) do
+            local hb2 = nil
+            for _, bb in ipairs(btns()) do
+                if bb.t == "host" then hb2 = bb; break end
+            end
+            if not hb2 then break end
+            fireMode(hb2.b, mode)
+            task.wait(0.6)
+            if findMyRoomStart() then break end
+            local foundStart = false
+            for _, nb in ipairs(btns()) do
+                if nb.t == "start race" then foundStart = true; break end
+            end
+            if foundStart then break end
         end
-        if not hostClicked then return false end
         task.wait(1.0)
 
-        -- 5) start room
-        dl = os.clock() + 18
+        -- 5) tunggu tombol Start room kita
+        local dl = os.clock() + 18
         while os.clock() < dl and not CTX.stop do
             local myStart = findMyRoomStart()
             if myStart then
@@ -967,6 +1124,8 @@ local function __main()
             task.wait(0.4)
         end
 
+        logHost("start room tidak muncul")
+        pcall(function() showDiag("START ROOM TIDAK MUNCUL\n\n" .. diagText(), 8) end)
         return false
     end
 
@@ -1194,8 +1353,9 @@ local function __main()
         upd()
     end, 60)
 
-    -- DIAG manual: overlay scrollable, auto-tutup 5s
     bd = mk("DIAG", 118, 46, Color3.fromRGB(45, 45, 90), function()
+        local old = pg:FindFirstChild("DiagGUI")
+        if old then old:Destroy() end
         showDiag(diagText(), 5)
     end, 60)
 
@@ -1235,10 +1395,26 @@ local function __main()
         return r or AUTO.race
     end
 
+    local function racePhase(r)
+        if not r or not r.Parent then return nil end
+        local ph = r:GetAttribute("RacePhase")
+        if ph ~= nil then return tostring(ph) end
+        for _, d in ipairs(r:GetDescendants()) do
+            if d:IsA("StringValue") then
+                local n = d.Name:lower()
+                if n == "racephase" or n == "phase" or n == "state" or n == "status" then
+                    return tostring(d.Value)
+                end
+            end
+        end
+        return nil
+    end
+
     local function waitPhaseRunning(r, timeout)
         local dl = os.clock() + (timeout or 30)
         while os.clock() < dl and not CTX.stop do
-            if r and r.Parent and r:GetAttribute("RacePhase") == "Running" then
+            local ph = racePhase(r)
+            if ph and ph:lower() == "running" then
                 AUTO.race = r
                 return true
             end
@@ -1273,13 +1449,13 @@ local function __main()
 
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
 
-        -- Reuse room hanya bila sebelumnya sudah host sukses
+        -- Reuse room (tombol Start / entri room) bila sebelumnya sudah host sukses
         local okFlow = tryReuseRoom()
         if not okFlow then
             okFlow = doHostFlow(laps)
         end
 
-        -- Fallback: set laps value + tembak remote host (best-effort)
+        -- Fallback: set laps value + tembak remote host (best-effort; di game ini biasanya tidak kena)
         if not okFlow then
             stt.Text = "host gagal, coba remote..."
             forceLapsValue(laps)
@@ -1350,7 +1526,7 @@ local function __main()
                     local r = AUTO.race
                     local running = false
                     if r and r.Parent then
-                        running = r:GetAttribute("RacePhase") == "Running"
+                        running = (racePhase(r) or ""):lower() == "running"
                     end
                     if not running and isResultModalVisible() then
                         AUTO.lastTrigger = os.clock()
