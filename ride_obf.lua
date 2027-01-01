@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v41: DIAG tampil overlay layar penuh (auto-fit) dan auto-tutup 5 detik
+-- FIX v42: DIAG scrollable + COPY/CLOSE + auto-DIAG saat host gagal / lap tak ketemu
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=41"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=42"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -632,7 +632,7 @@ local function __main()
     end
 
     local function openRaceMenu()
-        local names = {"race", "play", "race now", "play race", "race menu", "open race", "race again"}
+        local names = {"race", "play", "race now", "play race", "race menu", "open race", "race again", "teleport"}
         for _, nm in ipairs(names) do
             for _, bb in ipairs(btns()) do
                 if bb.t == nm then
@@ -712,6 +712,175 @@ local function __main()
         return false
     end
 
+    -- ===================== DIAG v2: teks lengkap + overlay scrollable =====================
+
+    local function guiOf(inst)
+        local n = inst
+        while n and n ~= pg do
+            if n:IsA("LayerCollector") then return n.Name end
+            n = n.Parent
+        end
+        return "?"
+    end
+
+    local function diagText()
+        local L = {}
+        table.insert(L, ("place=%d  %s"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, "")
+
+        -- 1) ScreenGui / LayerCollector di PlayerGui
+        local guis = {}
+        for _, g in ipairs(pg:GetChildren()) do
+            if g:IsA("LayerCollector") then
+                local ok, en = pcall(function() return g.Enabled end)
+                table.insert(guis, ("%s=%s"):format(g.Name, (ok and en) and "on" or "off"))
+            end
+        end
+        table.insert(L, "GUI: " .. table.concat(guis, " | "))
+        table.insert(L, "")
+
+        -- 2) tombol terlihat (teks + GUI induknya)
+        local bl = {}
+        for _, bb in ipairs(btns()) do
+            table.insert(bl, ("%s {%s}"):format(bb.t, guiOf(bb.b)))
+        end
+        table.insert(L, ("BTN (%d): %s"):format(#bl, table.concat(bl, " | ")))
+        table.insert(L, "")
+
+        -- 3) semua RemoteEvent / RemoteFunction di ReplicatedStorage (tanpa filter nama)
+        local rem = {}
+        local rs = game:GetService("ReplicatedStorage")
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                table.insert(rem, d:GetFullName())
+                if #rem >= 150 then break end
+            end
+        end
+        table.insert(L, ("REM RS (%d): %s"):format(#rem, table.concat(rem, " | ")))
+        table.insert(L, "")
+
+        -- 4) Value yang namanya mengandung lap / race / room / host
+        local vals = {}
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("IntValue") or d:IsA("NumberValue") or d:IsA("StringValue")
+               or d:IsA("BoolValue") then
+                local nm = d.Name:lower()
+                if string.find(nm, "lap", 1, true) or string.find(nm, "race", 1, true)
+                   or string.find(nm, "room", 1, true) or string.find(nm, "host", 1, true) then
+                    table.insert(vals, ("%s=%s"):format(d:GetFullName(), tostring(d.Value)))
+                    if #vals >= 80 then break end
+                end
+            end
+        end
+        table.insert(L, ("VAL (%d): %s"):format(#vals, table.concat(vals, " | ")))
+        table.insert(L, "")
+
+        -- 5) model race + atribut RacePhase
+        local races = {}
+        for _, d in ipairs(workspace:GetChildren()) do
+            if d:IsA("Model") and d:FindFirstChild("Checkpoints") then
+                local ph = d:GetAttribute("RacePhase")
+                table.insert(races, ("%s phase=%s"):format(d.Name, tostring(ph)))
+            end
+        end
+        table.insert(L, "RACE: " .. table.concat(races, " | "))
+        return table.concat(L, "\n")
+    end
+
+    local function showDiag(text, secs)
+        secs = secs or 5
+        S.diagUntil = os.clock() + secs
+        pcall(print, "[DIAG]\n" .. text)
+        pcall(function() writefile("diag_output.txt", text) end)
+
+        local old = pg:FindFirstChild("DiagGUI")
+        if old then old:Destroy() end
+
+        local osg = Instance.new("ScreenGui")
+        osg.Name = "DiagGUI"
+        osg.ResetOnSpawn = false
+        osg.IgnoreGuiInset = true
+        osg.DisplayOrder = 999
+        osg.Parent = pg
+
+        local ov = Instance.new("Frame", osg)
+        ov.Size = UDim2.new(1, -20, 1, -20)
+        ov.Position = UDim2.new(0, 10, 0, 10)
+        ov.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        ov.BackgroundTransparency = 0.05
+
+        local oc = Instance.new("UICorner", ov)
+        oc.CornerRadius = UDim.new(0, 8)
+
+        local osk = Instance.new("UIStroke", ov)
+        osk.Color = Color3.fromRGB(0, 255, 150)
+        osk.Transparency = 0.4
+        osk.Thickness = 1
+
+        local hdr = Instance.new("TextLabel", ov)
+        hdr.Size = UDim2.new(1, -150, 0, 24)
+        hdr.Position = UDim2.new(0, 8, 0, 6)
+        hdr.BackgroundTransparency = 1
+        hdr.Text = ("DIAG — auto-close %ds — scroll / COPY"):format(secs)
+        hdr.TextColor3 = Color3.fromRGB(0, 255, 150)
+        hdr.TextSize = 14
+        hdr.Font = Enum.Font.Code
+        hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+        local close = Instance.new("TextButton", ov)
+        close.Size = UDim2.new(0, 56, 0, 22)
+        close.Position = UDim2.new(1, -64, 0, 8)
+        close.BackgroundColor3 = Color3.fromRGB(70, 35, 35)
+        close.Text = "CLOSE"
+        close.TextColor3 = Color3.new(1, 1, 1)
+        close.TextSize = 12
+        close.Font = Enum.Font.GothamBold
+        close.MouseButton1Click:Connect(function()
+            pcall(function() if osg and osg.Parent then osg:Destroy() end end)
+        end)
+
+        local copy = Instance.new("TextButton", ov)
+        copy.Size = UDim2.new(0, 56, 0, 22)
+        copy.Position = UDim2.new(1, -126, 0, 8)
+        copy.BackgroundColor3 = Color3.fromRGB(40, 90, 150)
+        copy.Text = "COPY"
+        copy.TextColor3 = Color3.new(1, 1, 1)
+        copy.TextSize = 12
+        copy.Font = Enum.Font.GothamBold
+        copy.MouseButton1Click:Connect(function()
+            local ok = pcall(function()
+                if type(setclipboard) == "function" then setclipboard(text) end
+            end)
+            copy.Text = ok and "OK" or "NO"
+            pcall(function() writefile("diag_output.txt", text) end)
+        end)
+
+        local sf = Instance.new("ScrollingFrame", ov)
+        sf.Size = UDim2.new(1, -16, 1, -44)
+        sf.Position = UDim2.new(0, 8, 0, 38)
+        sf.BackgroundTransparency = 1
+        sf.BorderSizePixel = 0
+        sf.ScrollBarThickness = 8
+        sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+
+        local lbl = Instance.new("TextLabel", sf)
+        lbl.Size = UDim2.new(1, -10, 0, 0)
+        lbl.AutomaticSize = Enum.AutomaticSize.Y
+        lbl.BackgroundTransparency = 1
+        lbl.Text = text
+        lbl.TextColor3 = Color3.fromRGB(0, 255, 150)
+        lbl.TextSize = 14
+        lbl.Font = Enum.Font.Code
+        lbl.TextWrapped = true
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextYAlignment = Enum.TextYAlignment.Top
+
+        task.delay(secs, function()
+            pcall(function() if osg and osg.Parent then osg:Destroy() end end)
+        end)
+    end
+
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
@@ -740,7 +909,10 @@ local function __main()
             end
             task.wait(0.4)
         end
-        if not hostOk then return false end
+        if not hostOk then
+            pcall(function() showDiag("HOST RACE GAGAL (4x)\n\n" .. diagText(), 8) end)
+            return false
+        end
         task.wait(0.3)
 
         -- 2) pilih lap
@@ -757,7 +929,10 @@ local function __main()
             if lapClicked then break end
             task.wait(0.3)
         end
-        if not lapClicked then return false end
+        if not lapClicked then
+            pcall(function() showDiag("LAP %d TIDAK KETEMU\n\n" .. diagText(), 8) end)
+            return false
+        end
         task.wait(0.3)
 
         -- 3) circuit
@@ -793,32 +968,6 @@ local function __main()
         end
 
         return false
-    end
-
-    -- DIAG: daftar tombol tampil + kandidat RemoteEvent/Value lap di ReplicatedStorage
-    local function diagList()
-        local o = {}
-        for _, bb in ipairs(btns()) do
-            table.insert(o, bb.t)
-        end
-        local s = "BTN: " .. table.concat(o, " | ")
-        local rs = game:GetService("ReplicatedStorage")
-        local extra = {}
-        for _, d in ipairs(rs:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-                local n = d.Name:lower()
-                if string.find(n, "host", 1, true) or string.find(n, "lap", 1, true)
-                   or string.find(n, "room", 1, true) then
-                    table.insert(extra, d:GetFullName())
-                end
-            elseif d:IsA("IntValue") or d:IsA("NumberValue") then
-                if string.find(d.Name:lower(), "lap", 1, true) then
-                    table.insert(extra, "VAL " .. d:GetFullName() .. "=" .. tostring(d.Value))
-                end
-            end
-        end
-        s = s .. " || REM: " .. table.concat(extra, " | ")
-        return s
     end
 
     local function startPlay()
@@ -1045,52 +1194,9 @@ local function __main()
         upd()
     end, 60)
 
-    -- DIAG: tampil overlay layar penuh, auto-fit, auto-tutup 5 detik
+    -- DIAG manual: overlay scrollable, auto-tutup 5s
     bd = mk("DIAG", 118, 46, Color3.fromRGB(45, 45, 90), function()
-        S.diagUntil = os.clock() + 5
-        local d = diagList()
-        pcall(print, "[DIAG] " .. d)
-
-        local old = pg:FindFirstChild("DiagGUI")
-        if old then old:Destroy() end
-
-        local osg = Instance.new("ScreenGui")
-        osg.Name = "DiagGUI"
-        osg.ResetOnSpawn = false
-        osg.IgnoreGuiInset = true
-        osg.DisplayOrder = 999
-        osg.Parent = pg
-
-        local ov = Instance.new("Frame", osg)
-        ov.Size = UDim2.new(1, -20, 1, -20)
-        ov.Position = UDim2.new(0, 10, 0, 10)
-        ov.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-        ov.BackgroundTransparency = 0.08
-
-        local oc = Instance.new("UICorner", ov)
-        oc.CornerRadius = UDim.new(0, 8)
-
-        local osk = Instance.new("UIStroke", ov)
-        osk.Color = Color3.fromRGB(0, 255, 150)
-        osk.Transparency = 0.4
-        osk.Thickness = 1
-
-        local lbl = Instance.new("TextLabel", ov)
-        lbl.Size = UDim2.new(1, -16, 1, -16)
-        lbl.Position = UDim2.new(0, 8, 0, 8)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = "DIAG (tutup otomatis 5s)\n\n" .. d
-        lbl.TextColor3 = Color3.fromRGB(0, 255, 150)
-        lbl.TextSize = 16
-        lbl.Font = Enum.Font.Code
-        lbl.TextWrapped = true
-        lbl.TextScaled = true
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.TextYAlignment = Enum.TextYAlignment.Top
-
-        task.delay(5, function()
-            pcall(function() if osg and osg.Parent then osg:Destroy() end end)
-        end)
+        showDiag(diagText(), 5)
     end, 60)
 
     local function teleportToStartArea(r)
