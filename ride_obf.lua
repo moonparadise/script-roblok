@@ -1,8 +1,9 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v38: wait 3s hanya untuk start ke-2 dst + pencocokan tombol lap lebih ketat
+-- FIX v39: reuse room, robust host race (retry + fireHard + open menu),
+--          waitRaceIdle, fallback set laps value / fire host remote
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=38"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=39"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -453,7 +454,6 @@ local function __main()
         return false
     end
 
-    -- FIX: cek visibilitas sebenarnya (ScreenGui/BillboardGui/SurfaceGui Enabled + Visible)
     local function isShown(inst)
         local p = inst
         while p and p ~= pg do
@@ -508,6 +508,14 @@ local function __main()
         pcall(function() if type(firesignal) == "function" then firesignal(b.Activated) end end)
     end
 
+    -- upaya terakhir: tembak Down+Up (game yang pakai MouseButton1Down)
+    local function fireHard(b)
+        fire(b)
+        pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Down) end end)
+        task.wait(0.03)
+        pcall(function() if type(firesignal) == "function" then firesignal(b.MouseButton1Up) end end)
+    end
+
     local function clickExact(text, exclude)
         text = norm(text)
         for _, bb in ipairs(btns()) do
@@ -545,7 +553,6 @@ local function __main()
         return false
     end
 
-    -- FIX: cek modal hasil dengan visibilitas sebenarnya
     local function isResultModalVisible()
         local hasPrizes = false
         for _, d in ipairs(pg:GetDescendants()) do
@@ -565,11 +572,6 @@ local function __main()
         return false
     end
 
-    -- FIX: pencocokan tombol lap ketat.
-    -- Hanya cocok bila angka lap menempel langsung dengan kata "lap"
-    -- (mis. "20 lap", "20 laps", "laps 20", "lap 20") atau tombol berisi
-    -- angka itu saja. Mencegah tombol "3 laps" yang punya teks hadiah
-    -- seperti "20 cash" ikut cocok untuk target 20.
     local function matchLapsButton(bb, laps)
         local s = tostring(laps)
         local t = bb.t
@@ -630,22 +632,127 @@ local function __main()
         return nil
     end
 
+    -- buka menu race kalau panel host tertutup
+    local function openRaceMenu()
+        local names = {"race", "play", "race now", "play race", "race menu", "open race", "race again"}
+        for _, nm in ipairs(names) do
+            for _, bb in ipairs(btns()) do
+                if bb.t == nm then
+                    fire(bb.b)
+                    task.wait(0.4)
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    -- tunggu RacePhase tidak Running sebelum host
+    local function waitRaceIdle(r, timeout)
+        local dl = os.clock() + (timeout or 8)
+        while os.clock() < dl and not CTX.stop do
+            if not r or not r.Parent then return true end
+            local ph = r:GetAttribute("RacePhase")
+            if ph ~= "Running" then return true end
+            task.wait(0.2)
+        end
+        return true
+    end
+
+    -- reuse room yang sudah ada: kalau ada tombol Start room kita, langsung tekan
+    local function tryReuseRoom()
+        local myStart = findMyRoomStart()
+        if myStart then
+            fire(myStart.b)
+            task.wait(0.5)
+            return true
+        end
+        return false
+    end
+
+    -- fallback: set IntValue/NumberValue laps kalau game menyimpannya
+    local function forceLapsValue(laps)
+        local rs = game:GetService("ReplicatedStorage")
+        local hit = false
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("IntValue") or d:IsA("NumberValue") then
+                local n = d.Name:lower()
+                if n == "laps" or n == "lap" or n == "lapcount"
+                   or n == "selectedlaps" or n == "racelaps" or n == "lapsselected" then
+                    pcall(function() d.Value = laps; hit = true end)
+                end
+            end
+        end
+        return hit
+    end
+
+    -- fallback: tembak RemoteEvent/Function host/create room (best-effort)
+    local function tryFireHostRemote(laps)
+        local rs = game:GetService("ReplicatedStorage")
+        local fired = false
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                local n = d.Name:lower()
+                local isHost = string.find(n, "host", 1, true) ~= nil
+                    or (string.find(n, "create", 1, true) ~= nil and string.find(n, "room", 1, true) ~= nil)
+                if isHost then
+                    pcall(function()
+                        if d:IsA("RemoteEvent") then
+                            d:FireServer(laps)
+                        else
+                            d:InvokeServer(laps)
+                        end
+                        fired = true
+                    end)
+                end
+            end
+        end
+        return fired
+    end
+
+    local function lapPanelOpen()
+        for _, x in ipairs(btns()) do
+            if string.find(x.t, "lap", 1, true) then return true end
+        end
+        return false
+    end
+
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
-        local okHostRace = false
-        local dl = os.clock() + 5
-        while os.clock() < dl and not CTX.stop do
-            okHostRace = clickExact("host race")
-            if not okHostRace then okHostRace = clickContains("host race") end
-            if okHostRace then break end
-            task.wait(0.3)
+        -- 1) klik Host Race dengan retry + verifikasi panel lap muncul
+        local hostOk = false
+        local function findHostBtn()
+            for _, b in ipairs(btns()) do
+                if b.t == "host race" or string.find(b.t, "host race", 1, true) then
+                    return b
+                end
+            end
+            return nil
         end
-        if not okHostRace then return false end
-        task.wait(0.5)
+        for attempt = 1, 4 do
+            if CTX.stop then break end
+            local hb = findHostBtn()
+            if hb then
+                stt.Text = ("host coba %d/4"):format(attempt)
+                fire(hb.b)
+                task.wait(0.6)
+                if lapPanelOpen() then hostOk = true; break end
+                fireHard(hb.b)
+                task.wait(0.6)
+                if lapPanelOpen() then hostOk = true; break end
+            else
+                openRaceMenu()
+                task.wait(0.5)
+            end
+            task.wait(0.4)
+        end
+        if not hostOk then return false end
+        task.wait(0.3)
 
+        -- 2) pilih lap
         local lapClicked = false
-        dl = os.clock() + 5
+        local dl = os.clock() + 5
         while os.clock() < dl and not CTX.stop do
             for _, bb in ipairs(btns()) do
                 if matchLapsButton(bb, laps) then
@@ -660,6 +767,7 @@ local function __main()
         if not lapClicked then return false end
         task.wait(0.3)
 
+        -- 3) circuit
         for _, bb in ipairs(btns()) do
             if bb.t == "circuit" then
                 fire(bb.b)
@@ -668,6 +776,7 @@ local function __main()
         end
         task.wait(0.25)
 
+        -- 4) host
         local hostClicked = false
         dl = os.clock() + 5
         while os.clock() < dl and not CTX.stop do
@@ -678,6 +787,7 @@ local function __main()
         if not hostClicked then return false end
         task.wait(1.0)
 
+        -- 5) start room
         dl = os.clock() + 18
         while os.clock() < dl and not CTX.stop do
             local myStart = findMyRoomStart()
@@ -997,9 +1107,36 @@ local function __main()
             return false
         end
         task.wait(1.2)
+        waitRaceIdle(r, 8)
 
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
-        local okFlow = doHostFlow(laps)
+
+        -- Coba pakai room yang sudah ada dulu (skip host flow sepenuhnya)
+        local okFlow = tryReuseRoom()
+        if not okFlow then
+            okFlow = doHostFlow(laps)
+        end
+
+        -- Fallback: set laps value + tembak remote host (best-effort)
+        if not okFlow then
+            stt.Text = "host gagal, coba remote..."
+            forceLapsValue(laps)
+            if tryFireHostRemote(laps) then
+                task.wait(1.0)
+                local dl = os.clock() + 10
+                while os.clock() < dl and not CTX.stop do
+                    local myStart = findMyRoomStart()
+                    if myStart then
+                        fire(myStart.b)
+                        task.wait(0.5)
+                        okFlow = true
+                        break
+                    end
+                    task.wait(0.4)
+                end
+            end
+        end
+
         if not okFlow then
             stt.Text = "gagal host/start room"
             return false
@@ -1042,8 +1179,6 @@ local function __main()
         end)
     end
 
-    -- Monitor: trigger hanya saat modal hasil benar-benar tampil (ScreenGui enabled + Visible)
-    -- dan race tidak sedang Running
     task.spawn(function()
         while not CTX.stop do
             task.wait(0.25)
