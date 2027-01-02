@@ -2169,7 +2169,7 @@ local function __main()
 
     -- ===================== IDLE monitor: 60s no race/CP -> klik START (doStart) =====================
     local IDLE = {
-        timeoutSec = 60,
+        timeoutSec = 120,
         retrySec = 20,
         lastInRace = 0,
         lastCp = 0,
