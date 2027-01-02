@@ -2200,7 +2200,7 @@ local function __main()
 
     -- ===================== IDLE monitor v53: pakai partisipasi pemain, BUKAN RacePhase =====================
     IDLE = {
-        timeoutSec = 60,
+        timeoutSec = 120,
         retrySec = 60,
         lastInRace = 0,
         lastCp = 0,
