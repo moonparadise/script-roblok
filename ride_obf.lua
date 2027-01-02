@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS + IDLE-120 AUTO START
--- FIX v52: IDLE timer di-reset saat busy/rec/play/CP aktif dan saat trigger; retrySec=60; timeoutSec=120
+-- FIX v53: IDLE pakai partisipasi pemain (S.play+CP, HUD RacingUI tampil, modal hasil), bukan RacePhase
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=52"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=53"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -715,10 +715,13 @@ local function __main()
     end
 
     local function readCPNumber(now)
-        if CP.label and CP.label.Parent and CP.label.Visible then
+        -- FIX v53: cache hanya valid kalau label masih tampil (isShown)
+        if CP.label and CP.label.Parent and CP.label.Visible and isShown(CP.label) then
             CP.labelText = tostring(CP.label.Text or "")
             local n = parseCPNumber(CP.label.Text or "")
             if n then return n end
+            CP.label = nil
+        elseif CP.label and (not CP.label.Parent or not CP.label.Visible or not isShown(CP.label)) then
             CP.label = nil
         end
         if now - CP.lastLabelScan > 0.5 then
@@ -748,9 +751,11 @@ local function __main()
     end
 
     local function readLapNum(now)
-        if CP.lapLabel and CP.lapLabel.Parent and CP.lapLabel.Visible then
+        if CP.lapLabel and CP.lapLabel.Parent and CP.lapLabel.Visible and isShown(CP.lapLabel) then
             local a = parseLapInfo(CP.lapLabel.Text or "")
             if a then return a end
+            CP.lapLabel = nil
+        elseif CP.lapLabel and (not CP.lapLabel.Parent or not CP.lapLabel.Visible or not isShown(CP.lapLabel)) then
             CP.lapLabel = nil
         end
         if now - CP.lastLapScan > 0.5 then
@@ -788,6 +793,22 @@ local function __main()
         if rg then b = scan(rg) end
         if not b then b = scan(pg) end
         return b
+    end
+
+    -- FIX v53: penanda pemain sedang di dalam balapan (HUD RacingUI terlihat)
+    local function playerInRaceHUD()
+        local rg = pg:FindFirstChild("RacingUI")
+        if rg then
+            local okE, en = pcall(function() return rg.Enabled end)
+            if not okE or en then
+                local d = findLabelByParser(rg, parseCPNumber)
+                if d then return true end
+                local l = findLabelByParser(rg, parseLapInfo)
+                if l then return true end
+            end
+        end
+        if findResetCheckpointBtn() then return true end
+        return false
     end
 
     local function pressResetCheckpoint()
@@ -1457,7 +1478,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v52"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v53"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1547,6 +1568,8 @@ local function __main()
         table.insert(L, ("CP: active=%s busy=%s last=%s everNum=%s resets=%d stall=%ds label=[%s]"):format(
             tostring(CP.active), tostring(CP.busy), tostring(CP.lastNum), tostring(CP.everNum),
             CP.resets, CP.stallSec, tostring(CP.labelText)))
+        table.insert(L, ("HUD: inRaceHUD=%s raceModal=%s play=%s"):format(
+            tostring(playerInRaceHUD()), tostring(isResultModalVisible()), tostring(S.play)))
         if IDLE then
             table.insert(L, ("IDLE: enabled=%s busy=%s timeout=%ds retry=%ds lastInRace=%.1f lastCp=%.1f lastTrigger=%.1f"):format(
                 tostring(AUTO.enabled), tostring(AUTO.busy), IDLE.timeoutSec, IDLE.retrySec,
@@ -2175,9 +2198,9 @@ local function __main()
         end)
     end
 
-    -- ===================== IDLE monitor: 120s no race/CP -> klik START (doStart) =====================
+    -- ===================== IDLE monitor v53: pakai partisipasi pemain, BUKAN RacePhase =====================
     IDLE = {
-        timeoutSec = 120,
+        timeoutSec = 60,
         retrySec = 60,
         lastInRace = 0,
         lastCp = 0,
@@ -2197,15 +2220,14 @@ local function __main()
                 IDLE.lastInRace = now
                 IDLE.lastCp = now
             elseif AUTO.busy or S.rec or S.play or CP.active then
-                -- countdown / host flow / replay dihitung sebagai aktivitas
+                -- countdown / host flow / replay / CP monitor dihitung sebagai aktivitas
                 IDLE.lastInRace = now
                 IDLE.lastCp = now
             else
-                local r = findBestRace() or AUTO.race
+                -- v53: in-race hanya jika pemain benar-benar ikut balapan
                 local inRace = false
-                if r and r.Parent then
-                    inRace = (racePhase(r) or ""):lower() == "running"
-                end
+                if S.play and CP.active then inRace = true end
+                if playerInRaceHUD() then inRace = true end
                 if isResultModalVisible() then inRace = true end
                 if inRace then IDLE.lastInRace = now end
 
