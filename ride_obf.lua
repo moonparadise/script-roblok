@@ -1,8 +1,9 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS + IDLE-60 AUTO RESTART
--- FIX v50: IDLE monitor (60s tidak ada race Running / checkpoint → auto klik START)
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS + IDLE-60 AUTO START
+-- FIX v51: IDLE monitor 60s (tidak Running / tidak ada perubahan CP) -> otomatis klik START (doStart)
+--          + tunggu UI Host Race muncul setelah teleport StartingArea
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=50"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=51"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -1456,7 +1457,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v50"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v51"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1546,6 +1547,11 @@ local function __main()
         table.insert(L, ("CP: active=%s busy=%s last=%s everNum=%s resets=%d stall=%ds label=[%s]"):format(
             tostring(CP.active), tostring(CP.busy), tostring(CP.lastNum), tostring(CP.everNum),
             CP.resets, CP.stallSec, tostring(CP.labelText)))
+        table.insert(L, ("IDLE: enabled=%s busy=%s lastInRace=%.1f lastCp=%.1f lastTrigger=%.1f"):format(
+            tostring(AUTO.enabled), tostring(AUTO.busy),
+            IDLE and (os.clock() - IDLE.lastInRace) or -1,
+            IDLE and (os.clock() - IDLE.lastCp) or -1,
+            IDLE and (os.clock() - IDLE.lastTrigger) or -1))
         table.insert(L, ("HOSTLOG (%d): %s"):format(#HOST_LOG, table.concat(HOST_LOG, " || ")))
         return table.concat(L, "\n")
     end
@@ -2047,7 +2053,7 @@ local function __main()
         return false
     end
 
-    runCycle = function(isFirst)
+    runCycle = function(isFirst, fromIdle)
         cpStop()
         S.stop = true
         task.wait(0.2)
@@ -2056,7 +2062,11 @@ local function __main()
 
         clickCloseNow()
         task.wait(0.5)
-        task.wait(15)
+        if fromIdle then
+            task.wait(1)
+        else
+            task.wait(15)
+        end
 
         local r = findBestRace()
         if not r then
@@ -2070,6 +2080,18 @@ local function __main()
             return false
         end
         task.wait(1.2)
+
+        -- v51: tunggu UI Host Race / panel lap muncul setelah teleport ke StartingArea
+        local dlUI = os.clock() + 8
+        while os.clock() < dlUI and not CTX.stop do
+            if findHostBtn() or lapPanelOpen() then break end
+            task.wait(0.3)
+        end
+        if not findHostBtn() and not lapPanelOpen() then
+            revealHiddenLapPanel()
+            task.wait(0.5)
+        end
+
         waitRaceIdle(r, 8)
 
         local laps = AUTO_LAPS_OVERRIDE or AUTO.laps or 20
@@ -2125,7 +2147,7 @@ local function __main()
         return true
     end
 
-    doStart = function()
+    doStart = function(isIdle)
         if S.rec or AUTO.busy then return end
         AUTO_LAPS_OVERRIDE = 20
         AUTO.laps = 20
@@ -2136,7 +2158,7 @@ local function __main()
         S.stop = true
         task.wait(0.3)
         task.spawn(function()
-            local ok, err = pcall(runCycle, true)
+            local ok, err = pcall(runCycle, true, isIdle)
             if not ok then
                 stt.Text = "ERR: " .. tostring(err)
             end
@@ -2148,6 +2170,7 @@ local function __main()
     -- ===================== IDLE monitor: 60s no race/CP -> klik START (doStart) =====================
     local IDLE = {
         timeoutSec = 60,
+        retrySec = 20,
         lastInRace = 0,
         lastCp = 0,
         lastTrigger = 0,
@@ -2161,20 +2184,22 @@ local function __main()
         while not CTX.stop do
             task.wait(0.5)
             if CTX.stop then break end
-            local allowCheck = AUTO.enabled and not AUTO.busy and not S.rec
-            if not allowCheck then
-                IDLE.lastInRace = os.clock()
-                IDLE.lastCp = os.clock()
+            local now = os.clock()
+            if not AUTO.enabled then
+                IDLE.lastInRace = now
+                IDLE.lastCp = now
+            elseif AUTO.busy or S.rec then
+                -- biarkan timer tetap berjalan; jangan reset agar setelah gagal bisa retry
             else
-                local now = os.clock()
                 local r = findBestRace() or AUTO.race
                 local inRace = false
                 if r and r.Parent then
                     inRace = (racePhase(r) or ""):lower() == "running"
                 end
-                if inRace then
-                    IDLE.lastInRace = now
-                end
+                if S.play and CP.active then inRace = true end
+                if isResultModalVisible() then inRace = true end
+                if inRace then IDLE.lastInRace = now end
+
                 if CP.lastNum ~= nil and CP.lastNum ~= IDLE.lastCPNum then
                     IDLE.lastCPNum = CP.lastNum
                     IDLE.lastCp = now
@@ -2183,19 +2208,18 @@ local function __main()
                     IDLE.lastLap = CP.lastLap
                     IDLE.lastCp = now
                 end
-                if isResultModalVisible() then
-                    IDLE.lastInRace = now
-                    IDLE.lastCp = now
-                end
+
                 local notInRaceLong = (now - IDLE.lastInRace) >= IDLE.timeoutSec
                 local noCpLong = (now - IDLE.lastCp) >= IDLE.timeoutSec
-                if (notInRaceLong or noCpLong) and (now - IDLE.lastTrigger) >= IDLE.timeoutSec then
+                if (notInRaceLong or noCpLong) and (now - IDLE.lastTrigger) >= IDLE.retrySec then
                     IDLE.lastTrigger = now
-                    IDLE.lastInRace = now
-                    IDLE.lastCp = now
-                    if stt then stt.Text = "IDLE 60s -> restart" end
+                    if stt then stt.Text = "IDLE 60s -> auto START" end
                     pcall(print, "[ride_obf] IDLE 60s -> auto restart via START")
-                    pcall(doStart)
+                    if bst then
+                        bst.Text = "START..."
+                        task.delay(2, function() if bst then bst.Text = "START" end end)
+                    end
+                    pcall(doStart, true)
                 end
             end
         end
