@@ -1,9 +1,8 @@
 --!nonstrict
--- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS
--- FIX v49: CP monitor diperbaiki — pause replay saat reset, resume dari sample terdekat,
---          progress = CP number / Lap change (tanpa heuristik banner), DIAG menampilkan label CP
+-- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS + IDLE-60 AUTO RESTART
+-- FIX v50: IDLE monitor (60s tidak ada race Running / checkpoint → auto klik START)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=49"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=50"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -37,9 +36,9 @@ local function __main()
 
     local CTX = { stop = false, conns = {}, gui = nil, state = nil }
     genv.BRAInfection = CTX
-    local stt            -- forward-declare: dipakai doHostFlow sebelum label GUI dibuat
-    local startPlay      -- forward-declare: dipakai CP monitor (reset) sebelum startPlay didefinisikan
-    local doStallReset   -- forward-declare: dipakai monitor loop
+    local stt
+    local startPlay
+    local doStallReset
 
     -- ===================== anti "Gameplay Paused" (nuke NetworkPause) =====================
     local PAUSE_NAMES = { ["NetworkPause"] = true, ["PauseMenu"] = true, ["PauseScreen"] = true }
@@ -422,7 +421,6 @@ local function __main()
 
         local sm = S.sm
         local n = #sm
-        -- v49: dukung mulai dari sample tertentu (S.startIdx) setelah reset checkpoint
         local i0 = tonumber(S.startIdx) or 1
         if i0 < 1 or i0 >= n then i0 = 1 end
         local tOffset = (sm[i0] and sm[i0].t) or 0
@@ -667,7 +665,7 @@ local function __main()
         return false
     end
 
-    -- ===================== v49: checkpoint stall monitor (10s -> Reset to checkpoint) =====================
+    -- ===================== checkpoint stall monitor =====================
     local CP = {
         active = false,
         busy = false,
@@ -845,14 +843,12 @@ local function __main()
         S.diagUntil = os.clock() + 2
         pcall(print, "[ride_obf] " .. msg)
 
-        -- 1) jeda replay supaya teleport Reset to checkpoint tidak ditimpa REP_IN
         pcall(RunService.UnbindFromRenderStep, "REP_IN")
         S.stop = true
         local dl = os.clock() + 2
         while S.play and os.clock() < dl do task.wait(0.05) end
         task.wait(0.15)
 
-        -- 2) tekan tombol Reset to checkpoint
         local ok = pressResetCheckpoint()
         task.wait(0.35)
         if not ok then
@@ -876,7 +872,6 @@ local function __main()
         end
         task.wait(0.6)
 
-        -- 3) resume replay dari sample terdekat dengan posisi motor sekarang
         local v = getV()
         if v and #S.sm >= 10 then
             local p = v:GetPivot().Position
@@ -908,7 +903,6 @@ local function __main()
             if CP.active then
                 local now = os.clock()
                 if CP.busy then
-                    -- reset sedang berjalan
                 elseif S.stop then
                     cpStop()
                 else
@@ -1095,7 +1089,6 @@ local function __main()
     end
 
     -- ===================== pemilihan lap (scroll + verify) =====================
-
     local function inRacingUI(inst)
         local rg = pg:FindFirstChild("RacingUI")
         if not rg then return false end
@@ -1452,7 +1445,6 @@ local function __main()
     end
 
     -- ===================== DIAG =====================
-
     local function guiOf(inst)
         local n = inst
         while n and n ~= pg do
@@ -1464,7 +1456,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v49"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v50"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -1664,7 +1656,6 @@ local function __main()
     local function doHostFlow(laps)
         laps = tonumber(laps) or 20
 
-        -- 1) klik Host Race: coba tiap mode signal secara terpisah
         local hostOk = false
         local modes = {"click", "act", "downup"}
         for mi, mode in ipairs(modes) do
@@ -1703,7 +1694,6 @@ local function __main()
         end
         task.wait(0.3)
 
-        -- 1.5) pastikan mode Circuit dipilih SEBELUM memilih lap
         local circuitBtn = nil
         for _, bb in ipairs(btns()) do
             if bb.t == "circuit" then circuitBtn = bb; break end
@@ -1723,14 +1713,12 @@ local function __main()
             logHost("tombol circuit tidak terlihat")
         end
 
-        -- 2) pilih lap 20 (scroll -> klik -> verifikasi centang)
         local okLap = selectLap(laps)
         if not okLap then
             logHost(("lap %d tidak terverifikasi"):format(laps))
         end
         task.wait(0.3)
 
-        -- 3) host (coba mode berurutan)
         for _, mode in ipairs({"click", "act", "downup"}) do
             local hb2 = nil
             for _, bb in ipairs(btns()) do
@@ -1748,7 +1736,6 @@ local function __main()
         end
         task.wait(1.0)
 
-        -- 4) tunggu tombol Start room kita
         local dl = os.clock() + 18
         while os.clock() < dl and not CTX.stop do
             local myStart = findMyRoomStart()
@@ -2124,7 +2111,6 @@ local function __main()
 
         while S.play and not CTX.stop do task.wait(0.1) end
 
-        -- v47: tunggu lampu/countdown balapan selesai (~5 detik) sebelum PLAY+LOOP
         task.wait(5)
         if stt then stt.Text = "tunggu lampu selesai..." end
         task.wait(0.01)
@@ -2158,6 +2144,62 @@ local function __main()
             upd()
         end)
     end
+
+    -- ===================== IDLE monitor: 60s no race/CP -> klik START (doStart) =====================
+    local IDLE = {
+        timeoutSec = 60,
+        lastInRace = 0,
+        lastCp = 0,
+        lastTrigger = 0,
+        lastCPNum = nil,
+        lastLap = nil,
+    }
+
+    task.spawn(function()
+        IDLE.lastInRace = os.clock()
+        IDLE.lastCp = os.clock()
+        while not CTX.stop do
+            task.wait(0.5)
+            if CTX.stop then break end
+            local allowCheck = AUTO.enabled and not AUTO.busy and not S.rec
+            if not allowCheck then
+                IDLE.lastInRace = os.clock()
+                IDLE.lastCp = os.clock()
+            else
+                local now = os.clock()
+                local r = findBestRace() or AUTO.race
+                local inRace = false
+                if r and r.Parent then
+                    inRace = (racePhase(r) or ""):lower() == "running"
+                end
+                if inRace then
+                    IDLE.lastInRace = now
+                end
+                if CP.lastNum ~= nil and CP.lastNum ~= IDLE.lastCPNum then
+                    IDLE.lastCPNum = CP.lastNum
+                    IDLE.lastCp = now
+                end
+                if CP.lastLap ~= nil and CP.lastLap ~= IDLE.lastLap then
+                    IDLE.lastLap = CP.lastLap
+                    IDLE.lastCp = now
+                end
+                if isResultModalVisible() then
+                    IDLE.lastInRace = now
+                    IDLE.lastCp = now
+                end
+                local notInRaceLong = (now - IDLE.lastInRace) >= IDLE.timeoutSec
+                local noCpLong = (now - IDLE.lastCp) >= IDLE.timeoutSec
+                if (notInRaceLong or noCpLong) and (now - IDLE.lastTrigger) >= IDLE.timeoutSec then
+                    IDLE.lastTrigger = now
+                    IDLE.lastInRace = now
+                    IDLE.lastCp = now
+                    if stt then stt.Text = "IDLE 60s -> restart" end
+                    pcall(print, "[ride_obf] IDLE 60s -> auto restart via START")
+                    pcall(doStart)
+                end
+            end
+        end
+    end)
 
     task.spawn(function()
         while not CTX.stop do
