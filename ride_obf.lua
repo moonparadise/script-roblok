@@ -1,8 +1,8 @@
 --!nonstrict
 -- ride_obf.lua — REPLAY LAP + PERF MAX v2 + ANTI-AFK + AUTO HOST RACE 20 LAPS + IDLE-120 AUTO START
--- FIX v53: IDLE pakai partisipasi pemain (S.play+CP, HUD RacingUI tampil, modal hasil), bukan RacePhase
+-- FIX v54: IDLE tidak lagi menghitung S.play/CP.active sebagai "in race" (replay loop jalan terus saat di luar race)
 -- Pakai:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=53"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/moonparadise/script-roblok/main/ride_obf.lua?v=54"))()
 
 local function __main()
     local Players          = game:GetService("Players")
@@ -715,7 +715,6 @@ local function __main()
     end
 
     local function readCPNumber(now)
-        -- FIX v53: cache hanya valid kalau label masih tampil (isShown)
         if CP.label and CP.label.Parent and CP.label.Visible and isShown(CP.label) then
             CP.labelText = tostring(CP.label.Text or "")
             local n = parseCPNumber(CP.label.Text or "")
@@ -795,7 +794,6 @@ local function __main()
         return b
     end
 
-    -- FIX v53: penanda pemain sedang di dalam balapan (HUD RacingUI terlihat)
     local function playerInRaceHUD()
         local rg = pg:FindFirstChild("RacingUI")
         if rg then
@@ -1478,7 +1476,7 @@ local function __main()
 
     local function diagText()
         local L = {}
-        table.insert(L, ("place=%d  %s  v53"):format(game.PlaceId, os.date("%H:%M:%S")))
+        table.insert(L, ("place=%d  %s  v54"):format(game.PlaceId, os.date("%H:%M:%S")))
         table.insert(L, "")
 
         local guis = {}
@@ -2198,7 +2196,9 @@ local function __main()
         end)
     end
 
-    -- ===================== IDLE monitor v53: pakai partisipasi pemain, BUKAN RacePhase =====================
+    -- ===================== IDLE monitor v54 =====================
+    -- FIX: S.play / CP.active TIDAK dihitung "in race" (replay loop jalan terus saat di luar race).
+    -- Aktivitas nyata: AUTO.busy, S.rec, HUD RacingUI tampil, modal hasil, atau progress CP/lap.
     IDLE = {
         timeoutSec = 120,
         retrySec = 60,
@@ -2219,14 +2219,12 @@ local function __main()
             if not AUTO.enabled then
                 IDLE.lastInRace = now
                 IDLE.lastCp = now
-            elseif AUTO.busy or S.rec or S.play or CP.active then
-                -- countdown / host flow / replay / CP monitor dihitung sebagai aktivitas
+            elseif AUTO.busy or S.rec then
+                -- proses host / teleport / rekam dianggap aktivitas
                 IDLE.lastInRace = now
                 IDLE.lastCp = now
             else
-                -- v53: in-race hanya jika pemain benar-benar ikut balapan
                 local inRace = false
-                if S.play and CP.active then inRace = true end
                 if playerInRaceHUD() then inRace = true end
                 if isResultModalVisible() then inRace = true end
                 if inRace then IDLE.lastInRace = now end
